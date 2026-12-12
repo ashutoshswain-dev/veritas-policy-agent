@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import math
+import tempfile
 import time
 from pathlib import Path
 
@@ -27,8 +28,6 @@ def main() -> int:
     parser.add_argument("--concurrency", type=int, default=8)
     args = parser.parse_args()
 
-    import tempfile
-
     with tempfile.TemporaryDirectory() as tmpdir:
         api = create_app(
             policies_dir=Path("data/policies"),
@@ -44,30 +43,33 @@ def main() -> int:
         ok_count = 0
         err_count = 0
 
-        def _one_call(_i: int) -> tuple[bool, float]:
-            t0 = time.perf_counter()
-            with TestClient(api) as client:
-                resp = client.post("/v1/query", headers=headers, json=payload)
-            dt_ms = (time.perf_counter() - t0) * 1000.0
-            return resp.status_code == 200, dt_ms
+        with TestClient(api) as client:
 
-        wall_start = time.perf_counter()
-        with concurrent.futures.ThreadPoolExecutor(max_workers=args.concurrency) as pool:
-            for success, dt_ms in pool.map(_one_call, range(args.requests)):
-                latencies_ms.append(dt_ms)
-                if success:
-                    ok_count += 1
-                else:
-                    err_count += 1
-        wall_elapsed = max(1e-6, time.perf_counter() - wall_start)
+            def _one_call(_i: int) -> tuple[bool, float]:
+                t0 = time.perf_counter()
+                resp = client.post("/v1/query", headers=headers, json=payload)
+                dt_ms = (time.perf_counter() - t0) * 1000.0
+                return resp.status_code == 200, dt_ms
+
+            wall_start = time.perf_counter()
+            with concurrent.futures.ThreadPoolExecutor(max_workers=args.concurrency) as pool:
+                for success, dt_ms in pool.map(_one_call, range(args.requests)):
+                    latencies_ms.append(dt_ms)
+                    if success:
+                        ok_count += 1
+                    else:
+                        err_count += 1
+            wall_elapsed = max(1e-6, time.perf_counter() - wall_start)
 
         rps = round(args.requests / wall_elapsed, 2)
         print("=== VERITAS CONCURRENT LOAD TEST ===")
         print(f"Requests / Concurrency : {args.requests} / {args.concurrency}")
         print(f"Succeeded / Failed     : {ok_count} / {err_count}")
         print(f"Throughput             : {rps} req/s")
-        print(f"Latency p50 / p95 / p99: {_percentile(latencies_ms, 50)} ms / "
-              f"{_percentile(latencies_ms, 95)} ms / {_percentile(latencies_ms, 99)} ms")
+        print(
+            f"Latency p50 / p95 / p99: {_percentile(latencies_ms, 50)} ms / "
+            f"{_percentile(latencies_ms, 95)} ms / {_percentile(latencies_ms, 99)} ms"
+        )
         return 1 if err_count > 0 else 0
 
 

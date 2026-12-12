@@ -139,8 +139,7 @@ class DeterministicRuleLLM:
         for chunk in chunks:
             chunk_terms = set(tokenize_policy_text(chunk.text))
             overlap = len(query_terms & chunk_terms)
-            if overlap > best_overlap:
-                best_overlap = overlap
+            best_overlap = max(best_overlap, overlap)
 
         required_overlap = 1 if len(query_terms) <= 2 else 2
         if best_overlap >= required_overlap:

@@ -40,7 +40,11 @@ from veritas.retrieval.hybrid import HybridRetriever
 from veritas.retrieval.reranker import LexicalOverlapReranker
 from veritas.retrieval.vector_store import SqliteVectorStore
 from veritas.security.auth import Principal, authenticate_api_key, require_role
-from veritas.security.guardrails import PromptInjectionError, check_prompt_injection, redact_pii
+from veritas.security.guardrails import (
+    PromptInjectionError,
+    check_prompt_injection,
+    redact_pii,
+)
 from veritas.tools.db import DEFAULT_DB_PATH, PolicyDatabase
 
 logger = get_logger("veritas.api")

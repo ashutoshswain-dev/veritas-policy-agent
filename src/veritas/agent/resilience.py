@@ -67,7 +67,7 @@ class ResilientAgentLLM:
                     result = fn(self.primary)
                     self._record_success()
                     return result
-                except Exception as exc:
+                except (RuntimeError, ValueError, TimeoutError, OSError) as exc:
                     self._record_failure()
                     log_event(
                         logger,
