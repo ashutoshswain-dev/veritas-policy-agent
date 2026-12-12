@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response, status
 from fastapi.responses import StreamingResponse
 from langgraph.types import Command
 
@@ -17,12 +17,14 @@ from veritas.agent.graph import build_policy_agent_graph, create_sqlite_checkpoi
 from veritas.agent.llm import AgentLLM, DeterministicRuleLLM, GeminiAgentLLM
 from veritas.api.schemas import (
     ApprovalRequest,
+    AuditTrailResponse,
     HealthResponse,
     QueryRequest,
     QueryResponse,
     ThreadStateResponse,
 )
 from veritas.ingestion.chunker import load_policy_corpus
+from veritas.observability.audit import AuditLedger
 from veritas.observability.logging import get_logger, log_event
 from veritas.retrieval.embedder import (
     DeterministicHashEmbedder,
@@ -30,6 +32,8 @@ from veritas.retrieval.embedder import (
     LocalSentenceEmbedder,
 )
 from veritas.retrieval.hybrid import HybridRetriever
+from veritas.security.auth import Principal, authenticate_api_key, require_role
+from veritas.security.guardrails import PromptInjectionError, check_prompt_injection, redact_pii
 from veritas.tools.db import DEFAULT_DB_PATH, PolicyDatabase
 
 logger = get_logger("veritas.api")
@@ -45,6 +49,11 @@ def _extract_interrupt_payload(raw_interrupts: Any) -> dict[str, Any] | None:
 
 def _format_sse(event: str, data: dict[str, Any]) -> str:
     return f"event: {event}\ndata: {json.dumps(data, default=str)}\n\n"
+
+
+def _resolve_request_id(request: Request) -> str:
+    header_id = request.headers.get("X-Request-ID", "").strip()
+    return header_id or f"req-{uuid.uuid4().hex[:12]}"
 
 
 def _build_default_embedder() -> tuple[Embedder, str]:
@@ -64,6 +73,7 @@ def create_app(
     policies_dir: Path | str = Path("data/policies"),
     db_path: Path | str = DEFAULT_DB_PATH,
     checkpoint_db_path: Path | str = Path("data/checkpoints.db"),
+    audit_db_path: Path | str | None = None,
     embedder: Embedder | None = None,
     llm: AgentLLM | None = None,
 ) -> FastAPI:
@@ -84,6 +94,12 @@ def create_app(
     db = PolicyDatabase(db_path)
     db.seed_sample_data()
     checkpointer, checkpoint_conn = create_sqlite_checkpointer(checkpoint_db_path)
+    resolved_audit_path = (
+        Path(audit_db_path) if audit_db_path is not None else Path(db_path).parent / "audit.db"
+    )
+    audit = AuditLedger(resolved_audit_path)
+    idempotency_cache: dict[str, QueryResponse] = {}
+
     graph = build_policy_agent_graph(
         retriever=retriever,
         db=db,
@@ -107,9 +123,17 @@ def create_app(
 
     api = FastAPI(
         title="Veritas Policy & Compliance Agent API",
-        version="0.1.0",
+        version="0.2.0",
         lifespan=lifespan,
     )
+
+    @api.middleware("http")
+    async def attach_request_id(request: Request, call_next: Any) -> Response:
+        req_id = _resolve_request_id(request)
+        request.state.request_id = req_id
+        response = await call_next(request)
+        response.headers["X-Request-ID"] = req_id
+        return response
 
     @api.get("/health", response_model=HealthResponse)
     def health() -> HealthResponse:
@@ -121,45 +145,100 @@ def create_app(
         )
 
     @api.post("/v1/query", response_model=QueryResponse)
-    def run_query(req: QueryRequest) -> QueryResponse:
+    def run_query(
+        req: QueryRequest,
+        request: Request,
+        principal: Principal = Depends(authenticate_api_key),
+    ) -> QueryResponse:
+        req_id = getattr(request.state, "request_id", _resolve_request_id(request))
+        try:
+            check_prompt_injection(req.query)
+        except PromptInjectionError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=str(exc),
+            ) from exc
+
+        sanitized_query = redact_pii(req.query)
         t0 = time.perf_counter()
         thread_id = req.thread_id or f"thr-{uuid.uuid4().hex[:12]}"
         config = {"configurable": {"thread_id": thread_id}}
 
-        result = graph.invoke({"query": req.query}, config=config)
+        result = graph.invoke({"query": sanitized_query}, config=config)
         interrupt_payload = _extract_interrupt_payload(result.get("__interrupt__"))
-        status = "PENDING_APPROVAL" if interrupt_payload is not None else "COMPLETED"
+        graph_status = "PENDING_APPROVAL" if interrupt_payload is not None else "COMPLETED"
         latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        final_answer = result.get("final_answer")
+
+        audit.append_event(
+            thread_id=thread_id,
+            request_id=req_id,
+            actor_key_id=principal.key_id,
+            actor_role=principal.role,
+            event_type="QUERY_ADJUDICATED",
+            payload={
+                "status": graph_status,
+                "trace": result.get("trace", []),
+                "approved_payout_inr": (
+                    final_answer.approved_payout_inr if final_answer else None
+                ),
+                "requires_human_approval": (
+                    final_answer.requires_human_approval if final_answer else False
+                ),
+                "citations": (
+                    [c.model_dump(mode="json") for c in final_answer.citations]
+                    if final_answer
+                    else []
+                ),
+            },
+        )
 
         log_event(
             logger,
             "query_completed",
+            request_id=req_id,
             thread_id=thread_id,
-            status=status,
+            actor_role=principal.role,
+            status=graph_status,
             trace=result.get("trace", []),
             latency_ms=latency_ms,
         )
         return QueryResponse(
             thread_id=thread_id,
-            status=status,
+            request_id=req_id,
+            status=graph_status,
             trace=result.get("trace", []),
-            final_answer=result.get("final_answer"),
+            final_answer=final_answer,
             interrupt_payload=interrupt_payload,
             latency_ms=latency_ms,
         )
 
     @api.post("/v1/query/stream")
-    def stream_query(req: QueryRequest) -> StreamingResponse:
+    def stream_query(
+        req: QueryRequest,
+        request: Request,
+        principal: Principal = Depends(authenticate_api_key),
+    ) -> StreamingResponse:
+        req_id = getattr(request.state, "request_id", _resolve_request_id(request))
+        try:
+            check_prompt_injection(req.query)
+        except PromptInjectionError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=str(exc),
+            ) from exc
+
+        sanitized_query = redact_pii(req.query)
         thread_id = req.thread_id or f"thr-{uuid.uuid4().hex[:12]}"
         config = {"configurable": {"thread_id": thread_id}}
 
         def event_generator() -> Iterator[str]:
             t0 = time.perf_counter()
-            yield _format_sse("start", {"thread_id": thread_id})
+            yield _format_sse("start", {"thread_id": thread_id, "request_id": req_id})
             interrupt_payload: dict[str, Any] | None = None
 
             for update in graph.stream(
-                {"query": req.query},
+                {"query": sanitized_query},
                 config=config,
                 stream_mode="updates",
             ):
@@ -186,11 +265,26 @@ def create_app(
             values = snapshot.values or {}
             final_answer = values.get("final_answer")
             latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            stream_status = "PENDING_APPROVAL" if interrupt_payload else "COMPLETED"
+
+            audit.append_event(
+                thread_id=thread_id,
+                request_id=req_id,
+                actor_key_id=principal.key_id,
+                actor_role=principal.role,
+                event_type="QUERY_STREAM_COMPLETED",
+                payload={
+                    "status": stream_status,
+                    "trace": values.get("trace", []),
+                },
+            )
+
             yield _format_sse(
                 "final",
                 {
                     "thread_id": thread_id,
-                    "status": "PENDING_APPROVAL" if interrupt_payload else "COMPLETED",
+                    "request_id": req_id,
+                    "status": stream_status,
                     "trace": values.get("trace", []),
                     "final_answer": final_answer.model_dump(mode="json")
                     if final_answer
@@ -203,7 +297,10 @@ def create_app(
         return StreamingResponse(event_generator(), media_type="text/event-stream")
 
     @api.get("/v1/threads/{thread_id}", response_model=ThreadStateResponse)
-    def get_thread_state(thread_id: str) -> ThreadStateResponse:
+    def get_thread_state(
+        thread_id: str,
+        _principal: Principal = Depends(require_role("underwriter")),
+    ) -> ThreadStateResponse:
         config = {"configurable": {"thread_id": thread_id}}
         snapshot = graph.get_state(config)
         if not snapshot.values:
@@ -213,10 +310,10 @@ def create_app(
             intr for task in snapshot.tasks for intr in getattr(task, "interrupts", ())
         ]
         interrupt_payload = _extract_interrupt_payload(pending_interrupts)
-        status = "PENDING_APPROVAL" if snapshot.next else "COMPLETED"
+        thread_status = "PENDING_APPROVAL" if snapshot.next else "COMPLETED"
         return ThreadStateResponse(
             thread_id=thread_id,
-            status=status,
+            status=thread_status,
             next_nodes=list(snapshot.next),
             trace=snapshot.values.get("trace", []),
             final_answer=snapshot.values.get("final_answer"),
@@ -224,8 +321,18 @@ def create_app(
         )
 
     @api.post("/v1/threads/{thread_id}/approve", response_model=QueryResponse)
-    def approve_thread(thread_id: str, req: ApprovalRequest) -> QueryResponse:
-        t0 = time.perf_counter()
+    def approve_thread(
+        thread_id: str,
+        req: ApprovalRequest,
+        request: Request,
+        principal: Principal = Depends(require_role("underwriter")),
+        idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    ) -> QueryResponse:
+        req_id = getattr(request.state, "request_id", _resolve_request_id(request))
+        cache_key = f"{thread_id}:{idempotency_key}" if idempotency_key else None
+        if cache_key and cache_key in idempotency_cache:
+            return idempotency_cache[cache_key]
+
         config = {"configurable": {"thread_id": thread_id}}
         snapshot = graph.get_state(config)
         if not snapshot.values:
@@ -236,6 +343,7 @@ def create_app(
                 detail=f"Thread '{thread_id}' is not awaiting human approval.",
             )
 
+        t0 = time.perf_counter()
         result = graph.invoke(
             Command(
                 resume={
@@ -247,22 +355,57 @@ def create_app(
             config=config,
         )
         latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        final_answer = result.get("final_answer")
+
+        audit.append_event(
+            thread_id=thread_id,
+            request_id=req_id,
+            actor_key_id=principal.key_id,
+            actor_role=principal.role,
+            event_type="HUMAN_REVIEW_DECIDED",
+            payload={
+                "approved": req.approved,
+                "reviewer": req.reviewer,
+                "notes": redact_pii(req.notes),
+                "approved_payout_inr": (
+                    final_answer.approved_payout_inr if final_answer else None
+                ),
+                "human_review_status": (
+                    final_answer.human_review_status if final_answer else None
+                ),
+            },
+        )
+
         log_event(
             logger,
             "human_review_resumed",
+            request_id=req_id,
             thread_id=thread_id,
+            actor_role=principal.role,
             approved=req.approved,
             reviewer=req.reviewer,
             latency_ms=latency_ms,
         )
-        return QueryResponse(
+        response = QueryResponse(
             thread_id=thread_id,
+            request_id=req_id,
             status="COMPLETED",
             trace=result.get("trace", []),
-            final_answer=result.get("final_answer"),
+            final_answer=final_answer,
             interrupt_payload=None,
             latency_ms=latency_ms,
         )
+        if cache_key:
+            idempotency_cache[cache_key] = response
+        return response
+
+    @api.get("/v1/audit/{thread_id}", response_model=AuditTrailResponse)
+    def get_audit_trail(
+        thread_id: str,
+        _principal: Principal = Depends(require_role("admin")),
+    ) -> AuditTrailResponse:
+        events = audit.list_events_for_thread(thread_id)
+        return AuditTrailResponse(thread_id=thread_id, events=events)
 
     return api
 

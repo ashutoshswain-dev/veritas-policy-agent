@@ -5,6 +5,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from veritas.agent.state import FinalAnswer
+from veritas.observability.audit import AuditEvent
 
 
 class QueryRequest(BaseModel):
@@ -23,6 +24,7 @@ class ApprovalRequest(BaseModel):
 
 class QueryResponse(BaseModel):
     thread_id: str
+    request_id: str
     status: Literal["COMPLETED", "PENDING_APPROVAL"]
     trace: list[str] = Field(default_factory=list)
     final_answer: FinalAnswer | None = None
@@ -37,6 +39,11 @@ class ThreadStateResponse(BaseModel):
     trace: list[str] = Field(default_factory=list)
     final_answer: FinalAnswer | None = None
     interrupt_payload: dict[str, Any] | None = None
+
+
+class AuditTrailResponse(BaseModel):
+    thread_id: str
+    events: list[AuditEvent] = Field(default_factory=list)
 
 
 class HealthResponse(BaseModel):

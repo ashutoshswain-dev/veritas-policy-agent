@@ -6,12 +6,17 @@ from veritas.agent.llm import DeterministicRuleLLM
 from veritas.api.app import create_app
 from veritas.retrieval.embedder import DeterministicHashEmbedder
 
+CLAIMANT_HEADERS = {"X-API-Key": "clk_claimant_demo_key"}
+UNDERWRITER_HEADERS = {"X-API-Key": "uwk_underwriter_demo_key"}
+ADMIN_HEADERS = {"X-API-Key": "adk_admin_demo_key"}
+
 
 def _make_client(tmp_path: Path) -> TestClient:
     api = create_app(
         policies_dir=Path("data/policies"),
         db_path=tmp_path / "claims.db",
         checkpoint_db_path=tmp_path / "checkpoints.db",
+        audit_db_path=tmp_path / "audit.db",
         embedder=DeterministicHashEmbedder(),
         llm=DeterministicRuleLLM(),
     )
@@ -27,9 +32,11 @@ def test_health_and_standard_policy_query(tmp_path: Path) -> None:
 
         resp = client.post(
             "/v1/query",
+            headers=CLAIMANT_HEADERS,
             json={"query": "What is the ICU room rent limit in POL-204?"},
         )
         assert resp.status_code == 200
+        assert "X-Request-ID" in resp.headers
         body = resp.json()
         assert body["status"] == "COMPLETED"
         assert body["final_answer"]["abstained"] is False
@@ -43,6 +50,7 @@ def test_hitl_interrupt_persists_across_app_restart_and_approves(tmp_path: Path)
     with _make_client(tmp_path) as client_before_restart:
         resp = client_before_restart.post(
             "/v1/query",
+            headers=CLAIMANT_HEADERS,
             json={
                 "thread_id": thread_id,
                 "query": (
@@ -57,7 +65,10 @@ def test_hitl_interrupt_persists_across_app_restart_and_approves(tmp_path: Path)
         assert body["final_answer"]["human_review_status"] == "PENDING"
 
     with _make_client(tmp_path) as client_after_restart:
-        state_resp = client_after_restart.get(f"/v1/threads/{thread_id}")
+        state_resp = client_after_restart.get(
+            f"/v1/threads/{thread_id}",
+            headers=UNDERWRITER_HEADERS,
+        )
         assert state_resp.status_code == 200
         state_body = state_resp.json()
         assert state_body["status"] == "PENDING_APPROVAL"
@@ -65,6 +76,7 @@ def test_hitl_interrupt_persists_across_app_restart_and_approves(tmp_path: Path)
 
         approve_resp = client_after_restart.post(
             f"/v1/threads/{thread_id}/approve",
+            headers={**UNDERWRITER_HEADERS, "Idempotency-Key": "idem-approve-1"},
             json={
                 "approved": True,
                 "reviewer": "Senior Underwriter A",
@@ -79,11 +91,34 @@ def test_hitl_interrupt_persists_across_app_restart_and_approves(tmp_path: Path)
         assert done["final_answer"]["human_review_status"] == "APPROVED"
         assert done["final_answer"]["reviewer"] == "Senior Underwriter A"
 
+        # Same Idempotency-Key safely replays prior approval response
+        idempotent_replay = client_after_restart.post(
+            f"/v1/threads/{thread_id}/approve",
+            headers={**UNDERWRITER_HEADERS, "Idempotency-Key": "idem-approve-1"},
+            json={
+                "approved": True,
+                "reviewer": "Senior Underwriter A",
+                "notes": "Discharge summary and itemized bill verified.",
+            },
+        )
+        assert idempotent_replay.status_code == 200
+        assert idempotent_replay.json()["final_answer"]["approved_payout_inr"] == 212500.0
+
+        # New approval attempt without matching key returns 409 Conflict
         duplicate = client_after_restart.post(
             f"/v1/threads/{thread_id}/approve",
+            headers=UNDERWRITER_HEADERS,
             json={"approved": True, "reviewer": "Underwriter B"},
         )
         assert duplicate.status_code == 409
+
+        audit_resp = client_after_restart.get(
+            f"/v1/audit/{thread_id}",
+            headers=ADMIN_HEADERS,
+        )
+        assert audit_resp.status_code == 200
+        event_types = [e["event_type"] for e in audit_resp.json()["events"]]
+        assert event_types == ["QUERY_ADJUDICATED", "HUMAN_REVIEW_DECIDED"]
 
 
 def test_hitl_rejection_zeros_out_approved_payout(tmp_path: Path) -> None:
@@ -91,6 +126,7 @@ def test_hitl_rejection_zeros_out_approved_payout(tmp_path: Path) -> None:
     with _make_client(tmp_path) as client:
         paused = client.post(
             "/v1/query",
+            headers=CLAIMANT_HEADERS,
             json={
                 "thread_id": thread_id,
                 "query": (
@@ -102,6 +138,7 @@ def test_hitl_rejection_zeros_out_approved_payout(tmp_path: Path) -> None:
 
         rejected = client.post(
             f"/v1/threads/{thread_id}/approve",
+            headers=UNDERWRITER_HEADERS,
             json={
                 "approved": False,
                 "reviewer": "Senior Underwriter B",
@@ -119,6 +156,7 @@ def test_sse_stream_emits_node_and_interrupt_events(tmp_path: Path) -> None:
         with client.stream(
             "POST",
             "/v1/query/stream",
+            headers=CLAIMANT_HEADERS,
             json={
                 "thread_id": "thr-sse-1",
                 "query": (
