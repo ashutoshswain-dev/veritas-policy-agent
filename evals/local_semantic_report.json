@@ -1,0 +1,56 @@
+{
+  "embedder": "LocalSentenceEmbedder",
+  "llm": "DeterministicRuleLLM",
+  "total_cases": 33,
+  "retrieval_ablation": [
+    {
+      "mode": "bm25_only",
+      "cases_evaluated": 17,
+      "recall_at_1": 0.8824,
+      "recall_at_3": 0.8824,
+      "recall_at_5": 0.8824,
+      "mrr": 0.8824
+    },
+    {
+      "mode": "dense_only",
+      "cases_evaluated": 17,
+      "recall_at_1": 0.8235,
+      "recall_at_3": 1.0,
+      "recall_at_5": 1.0,
+      "mrr": 0.902
+    },
+    {
+      "mode": "hybrid_rrf",
+      "cases_evaluated": 17,
+      "recall_at_1": 0.8824,
+      "recall_at_3": 0.9412,
+      "recall_at_5": 0.9412,
+      "mrr": 0.9118
+    }
+  ],
+  "citation_grounding_rate": 1.0,
+  "citation_hit_rate": 0.9412,
+  "abstention_accuracy": 1.0,
+  "false_abstention_rate": 0.0,
+  "payout_exact_match_rate": 1.0,
+  "hitl_escalation_accuracy": 1.0,
+  "overall_pass_rate": 0.9697,
+  "p50_latency_ms": 6.38,
+  "p95_latency_ms": 108.43,
+  "failures": [
+    {
+      "id": "PARA-03",
+      "category": "paraphrase_qa",
+      "passed": false,
+      "abstained": false,
+      "citation_grounded": true,
+      "citation_hit": false,
+      "payout_match": null,
+      "hitl_match": null,
+      "latency_ms": 7.16,
+      "notes": [
+        "expected citation in ['POL-204::0002'], got ['POL-309::0004', 'POL-204::0006']"
+      ]
+    }
+  ]
+}
