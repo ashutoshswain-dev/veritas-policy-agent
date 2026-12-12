@@ -34,6 +34,19 @@ def parse_frontmatter(raw_content: str, source_path: str) -> tuple[DocumentMetad
     return DocumentMetadata(**meta_dict), body
 
 
+def extract_pdf_text(pdf_path: Path | str) -> str:
+    """Extract page-tagged text from a PDF file using pypdf."""
+    from pypdf import PdfReader
+
+    reader = PdfReader(str(pdf_path))
+    pages: list[str] = []
+    for idx, page in enumerate(reader.pages, start=1):
+        extracted = (page.extract_text() or "").strip()
+        if extracted:
+            pages.append(f"## Page {idx}\n{extracted}")
+    return "\n\n".join(pages)
+
+
 def _window_words(text: str, max_words: int, overlap_words: int) -> list[str]:
     """Split text into overlapping word windows while guaranteeing forward progress."""
     if max_words <= 0:

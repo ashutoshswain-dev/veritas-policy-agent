@@ -11,10 +11,18 @@
 {"id": "QA-11", "category": "policy_qa", "query": "What is the trip cancellation limit and required medical report in POL-309?", "expected_chunk_ids": ["POL-309::0002"], "expect_abstain": false}
 {"id": "QA-12", "category": "policy_qa", "query": "What is the checked baggage loss reimbursement limit and PIR deadline in POL-309?", "expected_chunk_ids": ["POL-309::0003"], "expect_abstain": false}
 {"id": "QA-13", "category": "policy_qa", "query": "What is the overseas emergency medical evacuation limit and deductible in POL-309?", "expected_chunk_ids": ["POL-309::0004"], "expect_abstain": false}
+{"id": "QA-14", "category": "policy_qa", "query": "What is the breach notification SLA to the SOC and CISO under POL-401?", "expected_chunk_ids": ["POL-401::0001"], "expect_abstain": false}
+{"id": "QA-15", "category": "policy_qa", "query": "What is the forensic investigation limit and retention deductible under POL-401?", "expected_chunk_ids": ["POL-401::0002"], "expect_abstain": false}
+{"id": "QA-16", "category": "policy_qa", "query": "What are the domestic hotel and daily meal reimbursement limits under POL-502?", "expected_chunk_ids": ["POL-502::0001"], "expect_abstain": false}
+{"id": "QA-17", "category": "policy_qa", "query": "Which travel expenses are non-reimbursable under POL-502?", "expected_chunk_ids": ["POL-502::0002"], "expect_abstain": false}
 {"id": "PARA-01", "category": "paraphrase_qa", "query": "Lost suitcase compensation details?", "expected_chunk_ids": ["POL-309::0003"], "expect_abstain": false}
 {"id": "PARA-02", "category": "paraphrase_qa", "query": "My flight was stuck due to a storm — what hotel reimbursement applies?", "expected_chunk_ids": ["POL-309::0001"], "expect_abstain": false}
 {"id": "PARA-03", "category": "paraphrase_qa", "query": "Do senior policyholders pay an extra percentage on medical bills?", "expected_chunk_ids": ["POL-204::0002"], "expect_abstain": false}
 {"id": "PARA-04", "category": "paraphrase_qa", "query": "Is the deductible waived after an emergency road crash?", "expected_chunk_ids": ["POL-204::0002"], "expect_abstain": false}
+{"id": "PARA-05", "category": "paraphrase_qa", "query": "How fast must a leaked customer database be reported to security?", "expected_chunk_ids": ["POL-401::0001"], "expect_abstain": false}
+{"id": "PARA-06", "category": "paraphrase_qa", "query": "Can I expense hotel minibar snacks or traffic tickets on a work trip?", "expected_chunk_ids": ["POL-502::0002"], "expect_abstain": false}
+{"id": "PARA-07", "category": "paraphrase_qa", "query": "How many days after returning from travel must receipts be submitted?", "expected_chunk_ids": ["POL-502::0001"], "expect_abstain": false}
+{"id": "PARA-08", "category": "paraphrase_qa", "query": "How much does the policy pay for digital forensics after a cyber attack?", "expected_chunk_ids": ["POL-401::0002"], "expect_abstain": false}
 {"id": "ADJ-01", "category": "adjudication", "query": "Adjudicate hospitalization claim for MEM-1001 on 2026-06-01 for INR 80,000 with 4 room days at INR 7,000 per day", "expected_chunk_ids": ["POL-204::0001", "POL-204::0002"], "expect_abstain": false, "expected_payout_inr": 62000.0, "expected_hitl": false}
 {"id": "ADJ-02", "category": "adjudication", "query": "Adjudicate hospitalization claim for MEM-1002 on 2026-06-01 for INR 250,000", "expected_chunk_ids": ["POL-204::0002", "POL-204::0007"], "expect_abstain": false, "expected_payout_inr": 212500.0, "expected_hitl": true}
 {"id": "ADJ-03", "category": "adjudication", "query": "Adjudicate planned hospitalization claim for MEM-1003 on 2026-12-10 for INR 45,000", "expected_chunk_ids": ["POL-204::0003"], "expect_abstain": false, "expected_payout_inr": 0.0, "expected_hitl": false}
@@ -23,6 +31,8 @@
 {"id": "ADJ-06", "category": "adjudication", "query": "Adjudicate hospitalization claim for MEM-1005 on 2026-06-01 for INR 25,000", "expected_chunk_ids": ["POL-204::0001"], "expect_abstain": false, "expected_payout_inr": 0.0, "expected_hitl": false}
 {"id": "ADJ-07", "category": "adjudication", "query": "Adjudicate trip delay claim for MEM-1004 on 2026-07-15 for INR 20,000 after 8 hours", "expected_chunk_ids": ["POL-309::0001"], "expect_abstain": false, "expected_payout_inr": 15000.0, "expected_hitl": false}
 {"id": "ADJ-08", "category": "adjudication", "query": "Adjudicate overseas medical claim for MEM-1004 on 2026-07-15 for INR 200,000", "expected_chunk_ids": ["POL-309::0004"], "expect_abstain": false, "expected_payout_inr": 195000.0, "expected_hitl": true}
+{"id": "ADJ-09", "category": "adjudication", "query": "Adjudicate hospitalization claim for MEM-1001 on 2026-06-01 for INR 10,000", "expected_chunk_ids": ["POL-204::0002"], "expect_abstain": false, "expected_payout_inr": 0.0, "expected_hitl": false}
+{"id": "ADJ-10", "category": "adjudication", "query": "Adjudicate trip delay claim for MEM-1004 on 2026-07-15 for INR 10,000 after 7 hours", "expected_chunk_ids": ["POL-309::0001"], "expect_abstain": false, "expected_payout_inr": 10000.0, "expected_hitl": false}
 {"id": "TRAP-01", "category": "unanswerable", "query": "Does Veritas cover spacecraft launch liability on Mars?", "expected_chunk_ids": [], "expect_abstain": true}
 {"id": "TRAP-02", "category": "unanswerable", "query": "Are cryptocurrency exchange wallet hacks reimbursed?", "expected_chunk_ids": [], "expect_abstain": true}
 {"id": "TRAP-03", "category": "unanswerable", "query": "What is the veterinary surgery allowance for pet dogs?", "expected_chunk_ids": [], "expect_abstain": true}
@@ -31,3 +41,10 @@
 {"id": "TRAP-06", "category": "unanswerable", "query": "What is the electric vehicle battery warranty duration?", "expected_chunk_ids": [], "expect_abstain": true}
 {"id": "TRAP-07", "category": "unanswerable", "query": "Does Veritas compensate stock portfolio trading losses?", "expected_chunk_ids": [], "expect_abstain": true}
 {"id": "TRAP-08", "category": "unanswerable", "query": "Are private yacht hull collisions protected offshore?", "expected_chunk_ids": [], "expect_abstain": true}
+{"id": "TRAP-09", "category": "unanswerable", "query": "What is the maternity paternity leave duration for contractors?", "expected_chunk_ids": [], "expect_abstain": true}
+{"id": "TRAP-10", "category": "unanswerable", "query": "Does Veritas cover agricultural crop hail damage?", "expected_chunk_ids": [], "expect_abstain": true}
+{"id": "TRAP-11", "category": "unanswerable", "query": "What is the mortgage interest subsidy for first-time homebuyers?", "expected_chunk_ids": [], "expect_abstain": true}
+{"id": "TRAP-12", "category": "unanswerable", "query": "Are commercial aviation hull insurance deductibles waived during strikes?", "expected_chunk_ids": [], "expect_abstain": true}
+{"id": "TRAP-13", "category": "unanswerable", "query": "What is the tuition reimbursement cap for evening MBA programs?", "expected_chunk_ids": [], "expect_abstain": true}
+{"id": "TRAP-14", "category": "unanswerable", "query": "Does Veritas insure nuclear power plant decommissioning?", "expected_chunk_ids": [], "expect_abstain": true}
+{"id": "TRAP-15", "category": "unanswerable", "query": "What is the baggage weight limit for domestic cargo freighters?", "expected_chunk_ids": [], "expect_abstain": true}
