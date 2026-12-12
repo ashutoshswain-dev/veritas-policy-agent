@@ -1,3 +1,108 @@
 from __future__ import annotations
 
-UNDERWRITER_WORKBENCH_HTML = '<!DOCTYPE html>\n<html lang="en">\n<head>\n  <meta charset="UTF-8" />\n  <meta name="viewport" content="width=device-width, initial-scale=1.0" />\n  <title>Veritas — Underwriter Adjudication Workbench</title>\n  <style>\n    :root {\n      --bg: #0f172a; --panel: #1e293b; --border: #334155;\n      --text: #f8fafc; --muted: #94a3b8; --accent: #38bdf8;\n      --ok: #22c55e; --warn: #f59e0b; --bad: #ef4444;\n    }\n    * { box-sizing: border-box; font-family: ui-sans-serif, system-ui, sans-serif; }\n    body { margin: 0; background: var(--bg); color: var(--text); padding: 24px; }\n    .container { max-width: 1120px; margin: 0 auto; display: grid; gap: 20px; }\n    header {\n      display: flex; justify-content: space-between; align-items: center;\n      border-bottom: 1px solid var(--border); padding-bottom: 14px;\n    }\n    h1 { margin: 0; font-size: 1.35rem; }\n    .badge {\n      padding: 4px 10px; border-radius: 999px; font-size: 0.78rem;\n      font-weight: 600; background: #0f766e; color: #ccfbf1;\n    }\n    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }\n    @media (max-width: 820px) { .grid-2 { grid-template-columns: 1fr; } }\n    .card {\n      background: var(--panel); border: 1px solid var(--border);\n      border-radius: 10px; padding: 16px; display: grid; gap: 12px;\n    }\n    .card h2 { margin: 0; font-size: 1rem; color: var(--accent); }\n    label { font-size: 0.82rem; color: var(--muted); display: grid; gap: 4px; }\n    input, textarea, select {\n      width: 100%; background: #0f172a; color: var(--text);\n      border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; font-size: 0.9rem;\n    }\n    button {\n      background: var(--accent); color: #082f49; border: none;\n      border-radius: 6px; padding: 9px 14px; font-weight: 700; cursor: pointer;\n    }\n    button.approve { background: var(--ok); color: #052e16; }\n    button.reject { background: var(--bad); color: #fff; }\n    button.secondary { background: #334155; color: var(--text); }\n    .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }\n    pre {\n      margin: 0; background: #0b1120; border: 1px solid var(--border);\n      border-radius: 8px; padding: 12px; font-size: 0.8rem; overflow-x: auto; white-space: pre-wrap;\n    }\n    .status-PENDING_APPROVAL { color: var(--warn); font-weight: 700; }\n    .status-COMPLETED { color: var(--ok); font-weight: 700; }\n  </style>\n</head>\n<body>\n  <div class="container">\n    <header>\n      <div>\n        <h1>Veritas Policy &amp; Compliance Adjudication Workbench</h1>\n        <small style="color: var(--muted)">\n          LangGraph HITL + Hybrid RRF RAG + MCP v2 Deterministic Tools\n        </small>\n      </div>\n      <span class="badge">v0.4.0 Enterprise</span>\n    </header>\n\n    <div class="grid-2">\n      <section class="card">\n        <h2>1. Submit Claim or Policy Query (Live SSE)</h2>\n        <label>API Key\n          <select id="apiKey">\n            <option value="clk_claimant_demo_key">Claimant (clk_claimant_demo_key)</option>\n            <option value="uwk_underwriter_demo_key">Underwriter (uwk_underwriter_demo_key)</option>\n            <option value="adk_admin_demo_key">Admin (adk_admin_demo_key)</option>\n          </select>\n        </label>\n        <label>Thread ID (optional)\n          <input id="threadId" placeholder="e.g. claim-uw-101" />\n        </label>\n        <label>Query / Claim Scenario\n          <textarea id="queryInput" rows="3">Adjudicate claim for MEM-1002 on 2026-06-01 for INR 250000</textarea>\n        </label>\n        <div class="row">\n          <button onclick="runStream()">Run with Live SSE</button>\n          <button class="secondary" onclick="presetHighValue()">Preset: High-Value HITL</button>\n          <button class="secondary" onclick="presetQa()">Preset: Policy Q&amp;A</button>\n        </div>\n        <div id="streamLog"></div>\n      </section>\n\n      <section class="card">\n        <h2>2. Underwriter HITL Review &amp; Audit Trail</h2>\n        <label>Target Thread ID\n          <input id="reviewThreadId" placeholder="Paste or use thread ID from left" />\n        </label>\n        <label>Reviewer Name\n          <input id="reviewer" value="Priya Menon, Sr. Underwriter" />\n        </label>\n        <label>Reviewer Notes\n          <input id="notes" value="Verified itemized hospital bill and discharge summary." />\n        </label>\n        <div class="row">\n          <button class="approve" onclick="decideThread(true)">Approve Payout</button>\n          <button class="reject" onclick="decideThread(false)">Reject Claim</button>\n          <button class="secondary" onclick="inspectThread()">Inspect Thread</button>\n          <button class="secondary" onclick="inspectAudit()">View Audit Trail</button>\n        </div>\n        <div id="threadStatus"></div>\n      </section>\n    </div>\n\n    <section class="card">\n      <h2>3. Response &amp; Audit Output</h2>\n      <pre id="outputBox">Ready. Submit a query or inspect a thread.</pre>\n    </section>\n  </div>\n\n  <script>\n    const UW_KEY = "uwk_underwriter_demo_key";\n    const ADMIN_KEY = "adk_admin_demo_key";\n\n    function presetHighValue() {\n      const rand = Math.floor(Math.random() * 900 + 100);\n      document.getElementById("threadId").value = "claim-hitl-" + rand;\n      document.getElementById("queryInput").value =\n        "Adjudicate hospitalization claim for MEM-1002 on 2026-06-01 for INR 250000";\n    }\n    function presetQa() {\n      document.getElementById("threadId").value = "";\n      document.getElementById("queryInput").value =\n        "What is the ICU room rent limit in POL-204?";\n    }\n    function setOut(obj) {\n      document.getElementById("outputBox").textContent =\n        typeof obj === "string" ? obj : JSON.stringify(obj, null, 2);\n    }\n\n    async function runStream() {\n      const apiKey = document.getElementById("apiKey").value;\n      const rawTid = document.getElementById("threadId").value.trim();\n      const query = document.getElementById("queryInput").value;\n      const body = { query };\n      if (rawTid) body.thread_id = rawTid;\n\n      document.getElementById("streamLog").innerHTML = "<small>Streaming nodes...</small>";\n      const res = await fetch("/v1/query/stream", {\n        method: "POST",\n        headers: { "Content-Type": "application/json", "X-API-Key": apiKey },\n        body: JSON.stringify(body),\n      });\n      const text = await res.text();\n      const blocks = text.split("\\n\\n").filter(Boolean);\n      const nodes = [];\n      let finalPayload = null;\n\n      for (const b of blocks) {\n        const lines = b.split("\\n");\n        const ev = (lines[0] || "").replace("event: ", "");\n        const dataLine = (lines[1] || "").replace("data: ", "");\n        try {\n          const parsed = JSON.parse(dataLine);\n          if (ev === "node") nodes.push(parsed.node);\n          if (ev === "final") finalPayload = parsed;\n        } catch (_) {}\n      }\n\n      if (finalPayload && finalPayload.thread_id) {\n        document.getElementById("reviewThreadId").value = finalPayload.thread_id;\n        const st = finalPayload.status;\n        document.getElementById("threadStatus").innerHTML =\n          `Thread <b>${finalPayload.thread_id}</b>: <span class="status-${st}">${st}</span>`;\n      }\n      document.getElementById("streamLog").innerHTML =\n        `<small>Trace: <b>${nodes.join(" -> ") || "none"}</b></small>`;\n      setOut(finalPayload || text);\n    }\n\n    async function decideThread(approved) {\n      const tid = document.getElementById("reviewThreadId").value.trim();\n      if (!tid) return setOut("Enter a Target Thread ID first.");\n      const res = await fetch(`/v1/threads/${encodeURIComponent(tid)}/approve`, {\n        method: "POST",\n        headers: {\n          "Content-Type": "application/json",\n          "X-API-Key": UW_KEY,\n          "Idempotency-Key": "ui-" + Date.now() + "-" + (approved ? "app" : "rej"),\n        },\n        body: JSON.stringify({\n          approved,\n          reviewer: document.getElementById("reviewer").value,\n          notes: document.getElementById("notes").value,\n        }),\n      });\n      const data = await res.json();\n      const st = data.status || "COMPLETED";\n      document.getElementById("threadStatus").innerHTML =\n        `Thread <b>${tid}</b>: <span class="status-${st}">${st}</span>`;\n      setOut(data);\n    }\n\n    async function inspectThread() {\n      const tid = document.getElementById("reviewThreadId").value.trim();\n      if (!tid) return setOut("Enter a Target Thread ID first.");\n      const res = await fetch(`/v1/threads/${encodeURIComponent(tid)}`, {\n        headers: { "X-API-Key": UW_KEY },\n      });\n      setOut(await res.json());\n    }\n\n    async function inspectAudit() {\n      const tid = document.getElementById("reviewThreadId").value.trim();\n      if (!tid) return setOut("Enter a Target Thread ID first.");\n      const res = await fetch(`/v1/audit/${encodeURIComponent(tid)}`, {\n        headers: { "X-API-Key": ADMIN_KEY },\n      });\n      setOut(await res.json());\n    }\n  </script>\n</body>\n</html>\n'
+UNDERWRITER_WORKBENCH_HTML = r"""<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Veritas Underwriter Workbench</title>
+  <style>
+    body {
+      font-family: sans-serif;
+      background: #0f172a;
+      color: #f8fafc;
+      margin: 24px;
+    }
+    .box { max-width: 980px; margin: 0 auto; display: grid; gap: 16px; }
+    .card {
+      background: #1e293b;
+      border: 1px solid #334155;
+      border-radius: 8px;
+      padding: 16px;
+    }
+    input, textarea, select {
+      width: 100%;
+      margin: 6px 0 12px;
+      padding: 8px;
+      background: #0f172a;
+      color: #f8fafc;
+      border: 1px solid #334155;
+      border-radius: 6px;
+    }
+    button {
+      padding: 8px 14px;
+      border: 0;
+      border-radius: 6px;
+      font-weight: 700;
+      cursor: pointer;
+      margin-right: 8px;
+      background: #38bdf8;
+      color: #082f49;
+    }
+    pre {
+      background: #0b1120;
+      padding: 12px;
+      border-radius: 6px;
+      overflow-x: auto;
+      white-space: pre-wrap;
+    }
+  </style>
+</head>
+<body>
+  <div class="box">
+    <div class="card">
+      <h2>Veritas Underwriter Workbench</h2>
+      <select id="k">
+        <option value="clk_claimant_demo_key">Claimant</option>
+        <option value="uwk_underwriter_demo_key">Underwriter</option>
+        <option value="adk_admin_demo_key">Admin</option>
+      </select>
+      <input id="t" placeholder="Thread ID (optional)" />
+      <textarea id="q" rows="2">Adjudicate claim for MEM-1002 on 2026-06-01 for INR 250000</textarea>
+      <button onclick="runQ()">Submit (SSE)</button>
+      <button onclick="act(true)">Approve</button>
+      <button onclick="act(false)">Reject</button>
+    </div>
+    <div class="card"><pre id="out">Ready.</pre></div>
+  </div>
+  <script>
+    const UW = "uwk_underwriter_demo_key";
+    function show(x) {
+      const el = document.getElementById("out");
+      el.textContent = typeof x === "string" ? x : JSON.stringify(x, null, 2);
+    }
+    async function runQ() {
+      const body = { query: document.getElementById("q").value };
+      const tid = document.getElementById("t").value.trim();
+      if (tid) body.thread_id = tid;
+      const r = await fetch("/v1/query/stream", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-API-Key": document.getElementById("k").value,
+        },
+        body: JSON.stringify(body),
+      });
+      const txt = await r.text();
+      const parts = txt
+        .split("\n\n")
+        .map((p) => p.split("\n")[1]?.replace("data: ", ""))
+        .filter(Boolean);
+      const last = parts.length ? JSON.parse(parts[parts.length - 1]) : null;
+      if (last && last.thread_id) document.getElementById("t").value = last.thread_id;
+      show(last || txt);
+    }
+    async function act(approved) {
+      const tid = document.getElementById("t").value.trim();
+      if (!tid) return show("Missing thread_id");
+      const url = "/v1/threads/" + encodeURIComponent(tid) + "/approve";
+      const r = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-API-Key": UW },
+        body: JSON.stringify({ approved, reviewer: "Underwriter" }),
+      });
+      show(await r.json());
+    }
+  </script>
+</body>
+</html>
+"""
