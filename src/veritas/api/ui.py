@@ -57,7 +57,7 @@ UNDERWRITER_WORKBENCH_HTML = r"""<!DOCTYPE html>
         <option value="adk_admin_demo_key">Admin</option>
       </select>
       <input id="t" placeholder="Thread ID (optional)" />
-      <textarea id="q" rows="2">Adjudicate claim for MEM-1002 on 2026-06-01 for INR 250000</textarea>
+      <textarea id="q" rows="2">Adjudicate MEM-1002 on 2026-06-01 for INR 250000</textarea>
       <button onclick="runQ()">Submit (SSE)</button>
       <button onclick="act(true)">Approve</button>
       <button onclick="act(false)">Reject</button>
