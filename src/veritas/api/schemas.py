@@ -8,6 +8,17 @@ from veritas.agent.state import FinalAnswer
 from veritas.ingestion.registry import IngestResult
 from veritas.observability.audit import AuditEvent
 
+__all__ = [
+    "ApprovalRequest",
+    "AuditTrailResponse",
+    "HealthResponse",
+    "IngestResult",
+    "PolicyIngestRequest",
+    "QueryRequest",
+    "QueryResponse",
+    "ThreadStateResponse",
+]
+
 
 class QueryRequest(BaseModel):
     query: str = Field(..., min_length=1, max_length=2000)

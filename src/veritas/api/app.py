@@ -10,11 +10,12 @@ from pathlib import Path
 from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response, status
-from fastapi.responses import StreamingResponse
+from fastapi.responses import HTMLResponse, PlainTextResponse, StreamingResponse
 from langgraph.types import Command
 
 from veritas.agent.graph import build_policy_agent_graph, create_sqlite_checkpointer
 from veritas.agent.llm import AgentLLM, DeterministicRuleLLM, GeminiAgentLLM
+from veritas.agent.resilience import ResilientAgentLLM
 from veritas.api.schemas import (
     ApprovalRequest,
     AuditTrailResponse,
@@ -25,9 +26,11 @@ from veritas.api.schemas import (
     QueryResponse,
     ThreadStateResponse,
 )
+from veritas.api.ui import UNDERWRITER_WORKBENCH_HTML
 from veritas.ingestion.registry import PolicyCorpusManager
 from veritas.observability.audit import AuditLedger
 from veritas.observability.logging import get_logger, log_event
+from veritas.observability.metrics import MetricsRegistry
 from veritas.retrieval.embedder import (
     DeterministicHashEmbedder,
     Embedder,
@@ -71,9 +74,14 @@ def _build_default_embedder() -> tuple[Embedder, str]:
     return DeterministicHashEmbedder(), "DeterministicHashEmbedder"
 
 
-def _build_default_llm() -> tuple[AgentLLM, str]:
+def _build_default_llm(on_failover: Any = None) -> tuple[AgentLLM, str]:
     if os.environ.get("GEMINI_API_KEY") and os.environ.get("VERITAS_LLM", "auto") != "rule":
-        return GeminiAgentLLM(), "GeminiAgentLLM"
+        resilient = ResilientAgentLLM(
+            primary=GeminiAgentLLM(),
+            fallback=DeterministicRuleLLM(),
+            on_failover=on_failover,
+        )
+        return resilient, "Resilient(GeminiAgentLLM)"
     return DeterministicRuleLLM(), "DeterministicRuleLLM"
 
 
@@ -86,6 +94,11 @@ def create_app(
     embedder: Embedder | None = None,
     llm: AgentLLM | None = None,
 ) -> FastAPI:
+    metrics = MetricsRegistry()
+
+    def _record_failover() -> None:
+        metrics.inc("veritas_llm_failovers_total")
+
     if embedder is None:
         resolved_embedder, embedder_mode = _build_default_embedder()
     else:
@@ -93,7 +106,7 @@ def create_app(
         embedder_mode = type(embedder).__name__
 
     if llm is None:
-        resolved_llm, llm_mode = _build_default_llm()
+        resolved_llm, llm_mode = _build_default_llm(on_failover=_record_failover)
     else:
         resolved_llm = llm
         llm_mode = type(llm).__name__
@@ -151,7 +164,7 @@ def create_app(
 
     api = FastAPI(
         title="Veritas Policy & Compliance Agent API",
-        version="0.3.0",
+        version="0.4.0",
         lifespan=lifespan,
     )
 
@@ -172,6 +185,17 @@ def create_app(
             embedder_mode=embedder_mode,
         )
 
+    @api.get("/metrics", response_class=PlainTextResponse)
+    def prometheus_metrics() -> PlainTextResponse:
+        return PlainTextResponse(
+            metrics.render_prometheus(),
+            media_type="text/plain; version=0.0.4; charset=utf-8",
+        )
+
+    @api.get("/ui", response_class=HTMLResponse)
+    def underwriter_workbench() -> HTMLResponse:
+        return HTMLResponse(UNDERWRITER_WORKBENCH_HTML)
+
     @api.post("/v1/policies/ingest", response_model=IngestResult)
     def ingest_policy(
         req: PolicyIngestRequest,
@@ -179,6 +203,7 @@ def create_app(
         principal: AdminPrincipal,
     ) -> IngestResult:
         nonlocal retriever, graph
+        t0 = time.perf_counter()
         req_id = getattr(request.state, "request_id", _resolve_request_id(request))
         ingested = corpus_manager.ingest_markdown_document(
             doc_id=req.doc_id,
@@ -204,6 +229,8 @@ def create_app(
             event_type="POLICY_INGESTED",
             payload=ingested.model_dump(mode="json"),
         )
+        metrics.observe_duration(time.perf_counter() - t0)
+        metrics.inc("veritas_requests_total", endpoint="/v1/policies/ingest", status="200")
         return ingested
 
     @api.post("/v1/query", response_model=QueryResponse)
@@ -216,6 +243,7 @@ def create_app(
         try:
             check_prompt_injection(req.query)
         except PromptInjectionError as exc:
+            metrics.inc("veritas_requests_total", endpoint="/v1/query", status="400")
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=str(exc),
@@ -229,8 +257,16 @@ def create_app(
         result = graph.invoke({"query": sanitized_query}, config=config)
         interrupt_payload = _extract_interrupt_payload(result.get("__interrupt__"))
         graph_status = "PENDING_APPROVAL" if interrupt_payload is not None else "COMPLETED"
-        latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        elapsed = time.perf_counter() - t0
+        latency_ms = round(elapsed * 1000.0, 2)
         final_answer = result.get("final_answer")
+
+        metrics.observe_duration(elapsed)
+        metrics.inc("veritas_requests_total", endpoint="/v1/query", status=graph_status)
+        if graph_status == "PENDING_APPROVAL":
+            metrics.inc("veritas_hitl_escalations_total")
+        if final_answer and final_answer.abstained:
+            metrics.inc("veritas_abstentions_total")
 
         audit.append_event(
             thread_id=thread_id,
@@ -285,6 +321,7 @@ def create_app(
         try:
             check_prompt_injection(req.query)
         except PromptInjectionError as exc:
+            metrics.inc("veritas_requests_total", endpoint="/v1/query/stream", status="400")
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=str(exc),
@@ -326,8 +363,16 @@ def create_app(
             snapshot = graph.get_state(config)
             values = snapshot.values or {}
             final_answer = values.get("final_answer")
-            latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            elapsed = time.perf_counter() - t0
+            latency_ms = round(elapsed * 1000.0, 2)
             stream_status = "PENDING_APPROVAL" if interrupt_payload else "COMPLETED"
+
+            metrics.observe_duration(elapsed)
+            metrics.inc("veritas_requests_total", endpoint="/v1/query/stream", status=stream_status)
+            if stream_status == "PENDING_APPROVAL":
+                metrics.inc("veritas_hitl_escalations_total")
+            if final_answer and final_answer.abstained:
+                metrics.inc("veritas_abstentions_total")
 
             audit.append_event(
                 thread_id=thread_id,
@@ -416,8 +461,12 @@ def create_app(
             ),
             config=config,
         )
-        latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        elapsed = time.perf_counter() - t0
+        latency_ms = round(elapsed * 1000.0, 2)
         final_answer = result.get("final_answer")
+
+        metrics.observe_duration(elapsed)
+        metrics.inc("veritas_requests_total", endpoint="/v1/threads/approve", status="200")
 
         audit.append_event(
             thread_id=thread_id,
