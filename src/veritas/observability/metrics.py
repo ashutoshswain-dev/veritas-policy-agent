@@ -30,7 +30,11 @@ class MetricsRegistry:
         with self._lock:
             self._counters[key] += value
 
-    def observe_duration(self, seconds: float, name: str = "veritas_request_duration_seconds") -> None:
+    def observe_duration(
+        self,
+        seconds: float,
+        name: str = "veritas_request_duration_seconds",
+    ) -> None:
         with self._lock:
             self._hist_sum[name] += seconds
             self._hist_count[name] += 1
@@ -50,13 +54,13 @@ class MetricsRegistry:
 
     def render_prometheus(self) -> str:
         lines: list[str] = [
-            "# HELP veritas_requests_total Total HTTP requests handled by endpoint and status.",
+            "# HELP veritas_requests_total Total HTTP requests by endpoint and status.",
             "# TYPE veritas_requests_total counter",
             "# HELP veritas_hitl_escalations_total Total claims paused for human review.",
             "# TYPE veritas_hitl_escalations_total counter",
             "# HELP veritas_abstentions_total Total queries abstained due to missing evidence.",
             "# TYPE veritas_abstentions_total counter",
-            "# HELP veritas_llm_failovers_total Total LLM errors falling back to deterministic mode.",
+            "# HELP veritas_llm_failovers_total Total LLM errors using deterministic fallback.",
             "# TYPE veritas_llm_failovers_total counter",
         ]
         with self._lock:
