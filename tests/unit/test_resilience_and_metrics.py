@@ -63,7 +63,7 @@ def test_workbench_ui_and_prometheus_metrics_endpoint(tmp_path: Path) -> None:
     with TestClient(api) as client:
         ui_resp = client.get("/ui")
         assert ui_resp.status_code == 200
-        assert "Underwriter Adjudication Workbench" in ui_resp.text
+        assert "Veritas Underwriter Workbench" in ui_resp.text
 
         client.post(
             "/v1/query",
