@@ -15,6 +15,8 @@ from veritas.agent.state import AgentState, FinalAnswer
 from veritas.retrieval.hybrid import HybridRetriever
 from veritas.tools.calculator import calculate_claim_payout
 from veritas.tools.db import PolicyDatabase
+from veritas.tools.mcp_client import MCPToolRunner
+from veritas.tools.mcp_server import create_mcp_server
 from veritas.tools.models import PayoutCalculationRequest
 
 
@@ -34,8 +36,10 @@ def build_policy_agent_graph(
     llm: AgentLLM,
     max_rewrites: int = 2,
     checkpointer: Any | None = None,
+    mcp_runner: MCPToolRunner | None = None,
 ) -> Any:
     """Compile the stateful, cyclic LangGraph policy adjudication workflow with HITL interrupt."""
+    tool_runner = mcp_runner or MCPToolRunner(create_mcp_server(db))
 
     def router_node(state: AgentState) -> dict[str, Any]:
         query = state["query"]
@@ -68,7 +72,7 @@ def build_policy_agent_graph(
         if route is None or not route.member_id:
             return {"trace": trace}
 
-        member = db.get_member_policy(route.member_id)
+        member = tool_runner.lookup_member_policy(route.member_id)
         if member is None:
             return {
                 "member_policy": None,
@@ -99,7 +103,23 @@ def build_policy_agent_graph(
                 is_excluded_procedure=route.is_excluded_procedure,
                 delay_hours=route.delay_hours,
             )
-            payout = calculate_claim_payout(member, req)
+            payout = tool_runner.calculate_policy_payout(
+                member_id=req.member_id,
+                claim_date=req.claim_date.isoformat(),
+                claim_type=req.claim_type,
+                claimed_amount_inr=req.claimed_amount_inr,
+                room_days=req.room_days,
+                daily_room_rate_inr=req.daily_room_rate_inr,
+                is_icu=req.is_icu,
+                is_emergency_accident=req.is_emergency_accident,
+                is_pre_existing_related=req.is_pre_existing_related,
+                is_disputed_ped=req.is_disputed_ped,
+                is_named_procedure=req.is_named_procedure,
+                is_excluded_procedure=req.is_excluded_procedure,
+                delay_hours=req.delay_hours,
+            )
+            if payout is None:
+                payout = calculate_claim_payout(member, req)
 
         return {
             "route": updated_route,

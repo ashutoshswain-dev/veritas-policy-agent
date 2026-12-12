@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import hmac
+import json
 import os
 from dataclasses import dataclass
-from typing import Literal
+from typing import Annotated, Literal
 
-from fastapi import Header, HTTPException, status
+from fastapi import Depends, Header, HTTPException, status
 
 Role = Literal["claimant", "underwriter", "admin"]
 
@@ -26,8 +27,6 @@ def _load_key_registry() -> dict[str, Principal]:
     """Load API keys from env if configured, with safe local/test defaults."""
     raw = os.environ.get("VERITAS_API_KEYS_JSON")
     if raw:
-        import json
-
         parsed = json.loads(raw)
         registry: dict[str, Principal] = {}
         for api_key, spec in parsed.items():
@@ -50,7 +49,7 @@ def _load_key_registry() -> dict[str, Principal]:
 
 
 def authenticate_api_key(
-    x_api_key: str | None = Header(default=None, alias="X-API-Key"),
+    x_api_key: Annotated[str | None, Header(alias="X-API-Key")] = None,
 ) -> Principal:
     if not x_api_key:
         raise HTTPException(
@@ -72,13 +71,9 @@ def authenticate_api_key(
 def require_role(minimum_role: Role):
     min_rank = _ROLE_RANK[minimum_role]
 
-    def _dependency(principal: Principal = Header(default=None)) -> Principal:
-        raise RuntimeError("Use authenticate_api_key dependency first.")
-
-    async def _role_guard(
-        x_api_key: str | None = Header(default=None, alias="X-API-Key"),
+    def _role_guard(
+        principal: Annotated[Principal, Depends(authenticate_api_key)],
     ) -> Principal:
-        principal = authenticate_api_key(x_api_key=x_api_key)
         if _ROLE_RANK[principal.role] < min_rank:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
@@ -86,5 +81,4 @@ def require_role(minimum_role: Role):
             )
         return principal
 
-    _ = _dependency
     return _role_guard

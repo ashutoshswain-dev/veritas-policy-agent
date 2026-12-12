@@ -7,7 +7,7 @@ import uuid
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response, status
 from fastapi.responses import StreamingResponse
@@ -32,11 +32,17 @@ from veritas.retrieval.embedder import (
     LocalSentenceEmbedder,
 )
 from veritas.retrieval.hybrid import HybridRetriever
+from veritas.retrieval.reranker import LexicalOverlapReranker
+from veritas.retrieval.vector_store import SqliteVectorStore
 from veritas.security.auth import Principal, authenticate_api_key, require_role
 from veritas.security.guardrails import PromptInjectionError, check_prompt_injection, redact_pii
 from veritas.tools.db import DEFAULT_DB_PATH, PolicyDatabase
 
 logger = get_logger("veritas.api")
+
+AuthPrincipal = Annotated[Principal, Depends(authenticate_api_key)]
+UnderwriterPrincipal = Annotated[Principal, Depends(require_role("underwriter"))]
+AdminPrincipal = Annotated[Principal, Depends(require_role("admin"))]
 
 
 def _extract_interrupt_payload(raw_interrupts: Any) -> dict[str, Any] | None:
@@ -74,6 +80,7 @@ def create_app(
     db_path: Path | str = DEFAULT_DB_PATH,
     checkpoint_db_path: Path | str = Path("data/checkpoints.db"),
     audit_db_path: Path | str | None = None,
+    vector_db_path: Path | str | None = None,
     embedder: Embedder | None = None,
     llm: AgentLLM | None = None,
 ) -> FastAPI:
@@ -90,12 +97,23 @@ def create_app(
         resolved_llm = llm
         llm_mode = type(llm).__name__
 
-    retriever = HybridRetriever(chunks=chunks, embedder=resolved_embedder)
+    base_dir = Path(db_path).parent
+    resolved_vector_path = (
+        Path(vector_db_path) if vector_db_path is not None else base_dir / "vectors.db"
+    )
+    vector_store = SqliteVectorStore(resolved_vector_path)
+    reranker = LexicalOverlapReranker()
+    retriever = HybridRetriever(
+        chunks=chunks,
+        embedder=resolved_embedder,
+        vector_store=vector_store,
+        reranker=reranker,
+    )
     db = PolicyDatabase(db_path)
     db.seed_sample_data()
     checkpointer, checkpoint_conn = create_sqlite_checkpointer(checkpoint_db_path)
     resolved_audit_path = (
-        Path(audit_db_path) if audit_db_path is not None else Path(db_path).parent / "audit.db"
+        Path(audit_db_path) if audit_db_path is not None else base_dir / "audit.db"
     )
     audit = AuditLedger(resolved_audit_path)
     idempotency_cache: dict[str, QueryResponse] = {}
@@ -120,6 +138,7 @@ def create_app(
             yield
         finally:
             checkpoint_conn.close()
+            vector_store.close()
 
     api = FastAPI(
         title="Veritas Policy & Compliance Agent API",
@@ -148,7 +167,7 @@ def create_app(
     def run_query(
         req: QueryRequest,
         request: Request,
-        principal: Principal = Depends(authenticate_api_key),
+        principal: AuthPrincipal,
     ) -> QueryResponse:
         req_id = getattr(request.state, "request_id", _resolve_request_id(request))
         try:
@@ -217,7 +236,7 @@ def create_app(
     def stream_query(
         req: QueryRequest,
         request: Request,
-        principal: Principal = Depends(authenticate_api_key),
+        principal: AuthPrincipal,
     ) -> StreamingResponse:
         req_id = getattr(request.state, "request_id", _resolve_request_id(request))
         try:
@@ -299,7 +318,7 @@ def create_app(
     @api.get("/v1/threads/{thread_id}", response_model=ThreadStateResponse)
     def get_thread_state(
         thread_id: str,
-        _principal: Principal = Depends(require_role("underwriter")),
+        _principal: UnderwriterPrincipal,
     ) -> ThreadStateResponse:
         config = {"configurable": {"thread_id": thread_id}}
         snapshot = graph.get_state(config)
@@ -325,8 +344,8 @@ def create_app(
         thread_id: str,
         req: ApprovalRequest,
         request: Request,
-        principal: Principal = Depends(require_role("underwriter")),
-        idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+        principal: UnderwriterPrincipal,
+        idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
     ) -> QueryResponse:
         req_id = getattr(request.state, "request_id", _resolve_request_id(request))
         cache_key = f"{thread_id}:{idempotency_key}" if idempotency_key else None
@@ -402,7 +421,7 @@ def create_app(
     @api.get("/v1/audit/{thread_id}", response_model=AuditTrailResponse)
     def get_audit_trail(
         thread_id: str,
-        _principal: Principal = Depends(require_role("admin")),
+        _principal: AdminPrincipal,
     ) -> AuditTrailResponse:
         events = audit.list_events_for_thread(thread_id)
         return AuditTrailResponse(thread_id=thread_id, events=events)

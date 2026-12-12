@@ -9,6 +9,8 @@ import numpy as np
 from veritas.ingestion.models import PolicyChunk
 from veritas.retrieval.embedder import Embedder
 from veritas.retrieval.models import RetrievalResult
+from veritas.retrieval.reranker import Reranker
+from veritas.retrieval.vector_store import VectorStore
 
 _POLICY_TOKEN_RE = re.compile(r"[a-z0-9]+(?:[-.][a-z0-9]+)*")
 
@@ -104,7 +106,7 @@ def _l2_normalize_vector(vec: np.ndarray) -> np.ndarray:
 
 
 class HybridRetriever:
-    """Combines Lucene-style BM25 lexical search and dense cosine vector search via RRF."""
+    """Combines Lucene-style BM25, dense cosine search (with optional VectorStore), and RRF."""
 
     def __init__(
         self,
@@ -113,6 +115,8 @@ class HybridRetriever:
         rrf_k: int = 60,
         bm25_weight: float = 1.0,
         dense_weight: float = 1.0,
+        vector_store: VectorStore | None = None,
+        reranker: Reranker | None = None,
     ) -> None:
         if not chunks:
             raise ValueError("HybridRetriever requires at least one PolicyChunk")
@@ -124,13 +128,31 @@ class HybridRetriever:
         self.rrf_k = rrf_k
         self.bm25_weight = bm25_weight
         self.dense_weight = dense_weight
+        self.vector_store = vector_store
+        self.reranker = reranker
 
         self._chunk_by_id = {chunk.chunk_id: chunk for chunk in chunks}
         self._tokenized_corpus = [tokenize_policy_text(chunk.text) for chunk in chunks]
         self._bm25 = LuceneBM25(self._tokenized_corpus)
 
-        raw_matrix = embedder.embed_documents([chunk.text for chunk in chunks])
-        self._doc_matrix = _l2_normalize_matrix(np.asarray(raw_matrix, dtype=np.float32))
+        model_tag = f"{type(embedder).__name__}:{getattr(embedder, 'model_name', 'default')}"
+        if vector_store is not None:
+            cached_matrix, missing_chunks = vector_store.get_vectors_for_chunks(chunks, model_tag)
+            if not missing_chunks and cached_matrix.size > 0:
+                raw_matrix = cached_matrix
+            else:
+                raw_matrix = np.asarray(
+                    embedder.embed_documents([c.text for c in chunks]),
+                    dtype=np.float32,
+                )
+                vector_store.upsert_chunks(chunks, raw_matrix, model_tag=model_tag)
+        else:
+            raw_matrix = np.asarray(
+                embedder.embed_documents([chunk.text for chunk in chunks]),
+                dtype=np.float32,
+            )
+
+        self._doc_matrix = _l2_normalize_matrix(raw_matrix)
 
     def _eligible_indices(
         self,
@@ -199,16 +221,19 @@ class HybridRetriever:
             weights={"bm25": self.bm25_weight, "dense": self.dense_weight},
         )
 
-        results: list[RetrievalResult] = []
-        for cid, rrf_score in fused[:top_k]:
-            results.append(
-                RetrievalResult(
-                    chunk=self._chunk_by_id[cid],
-                    rrf_score=rrf_score,
-                    bm25_rank=bm25_ranks.get(cid),
-                    dense_rank=dense_ranks.get(cid),
-                    bm25_score=bm25_scores.get(cid),
-                    dense_score=dense_scores.get(cid),
-                )
+        rerank_limit = top_k * 2 if self.reranker is not None else top_k
+        results: list[RetrievalResult] = [
+            RetrievalResult(
+                chunk=self._chunk_by_id[cid],
+                rrf_score=rrf_score,
+                bm25_rank=bm25_ranks.get(cid),
+                dense_rank=dense_ranks.get(cid),
+                bm25_score=bm25_scores.get(cid),
+                dense_score=dense_scores.get(cid),
             )
-        return results
+            for cid, rrf_score in fused[:rerank_limit]
+        ]
+
+        if self.reranker is not None:
+            return self.reranker.rerank(query=query, candidates=results, top_k=top_k)
+        return results[:top_k]
