@@ -8,6 +8,8 @@ version = "0.1.0"
 description = "Enterprise Policy & Compliance Adjudication Agent with Hybrid RAG, LangGraph, MCP Tools, and Automated Evals"
 requires-python = ">=3.11"
 dependencies = [
+    "google-genai>=1.0.0",
+    "langgraph>=0.2.0",
     "mcp>=2.0.0",
     "numpy>=1.26.0",
     "pydantic>=2.7.0",

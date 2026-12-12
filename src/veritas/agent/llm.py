@@ -1,0 +1,285 @@
+from __future__ import annotations
+
+import os
+import re
+from datetime import date
+from typing import Protocol
+
+from veritas.agent.state import Citation, FinalAnswer, RelevanceGrade, RouteDecision
+from veritas.ingestion.models import PolicyChunk
+from veritas.retrieval.hybrid import tokenize_policy_text
+from veritas.tools.models import ClaimType, PayoutBreakdown
+
+_MEMBER_RE = re.compile(r"\b(MEM-\d+)\b", re.IGNORECASE)
+_POLICY_RE = re.compile(r"\b(POL-\d+)\b", re.IGNORECASE)
+_DATE_RE = re.compile(r"\b(\d{4}-\d{2}-\d{2})\b")
+_AMOUNT_RE = re.compile(r"(?:inr|rs\.?|₹)\s*([0-9][0-9,]*(?:\.\d+)?)", re.IGNORECASE)
+_ROOM_DAYS_RE = re.compile(r"(\d+)\s*(?:room\s*)?days?", re.IGNORECASE)
+_ROOM_RATE_RE = re.compile(
+    r"(?:at|rate(?:\s+of)?)\s*(?:inr|rs\.?|₹)?\s*([0-9][0-9,]*(?:\.\d+)?)\s*(?:/|per\s*)?day",
+    re.IGNORECASE,
+)
+_DELAY_HOURS_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(?:hours?|hrs?|h)\b", re.IGNORECASE)
+
+_STOPWORDS = {
+    "a", "an", "and", "are", "as", "at", "be", "by", "can", "cover", "does", "for",
+    "from", "how", "i", "in", "is", "it", "me", "much", "my", "of", "on", "or",
+    "policy", "the", "to", "under", "veritas", "what", "when", "with",
+}
+
+_SYNONYM_REWRITES: dict[str, str] = {
+    "suitcase": "checked baggage loss reimbursement POL-309",
+    "luggage": "checked baggage loss reimbursement POL-309",
+    "crash": "emergency road traffic accident deductible waiver POL-204",
+    "storm": "flight delayed 6 hours severe weather trip delay POL-309",
+    "senior": "aged 60 co-payment 15% deductible POL-204",
+    "elderly": "aged 60 co-payment 15% deductible POL-204",
+}
+
+
+class AgentLLM(Protocol):
+    """Vendor-agnostic structured LLM interface for LangGraph nodes."""
+
+    def route_query(self, query: str) -> RouteDecision: ...
+
+    def grade_evidence(self, query: str, chunks: list[PolicyChunk]) -> RelevanceGrade: ...
+
+    def synthesize_answer(
+        self,
+        query: str,
+        chunks: list[PolicyChunk],
+        payout: PayoutBreakdown | None,
+    ) -> FinalAnswer: ...
+
+
+def _parse_float(raw: str) -> float:
+    return float(raw.replace(",", ""))
+
+
+def _infer_claim_type(lower_q: str) -> ClaimType:
+    if "delay" in lower_q:
+        return "trip_delay"
+    if "cancel" in lower_q:
+        return "trip_cancellation"
+    if "baggage" in lower_q or "suitcase" in lower_q or "luggage" in lower_q:
+        return "baggage_loss"
+    if "overseas" in lower_q or "evacuation" in lower_q:
+        return "overseas_medical"
+    return "hospitalization"
+
+
+class DeterministicRuleLLM:
+    """Zero-API-key deterministic agent brain for fast offline tests and CI."""
+
+    def route_query(self, query: str) -> RouteDecision:
+        cleaned = query.strip()
+        lower_q = cleaned.lower()
+
+        if len(cleaned.split()) < 3 and not _MEMBER_RE.search(cleaned):
+            return RouteDecision(
+                intent="clarify",
+                clarification_question=(
+                    "Please specify a policy question (e.g., POL-204 room rent limit) "
+                    "or provide a member ID (e.g., MEM-1001) and claim details to adjudicate."
+                ),
+            )
+
+        member_match = _MEMBER_RE.search(cleaned)
+        policy_match = _POLICY_RE.search(cleaned)
+        date_match = _DATE_RE.search(cleaned)
+        room_days_match = _ROOM_DAYS_RE.search(cleaned)
+        room_rate_match = _ROOM_RATE_RE.search(cleaned)
+        delay_match = _DELAY_HOURS_RE.search(cleaned)
+
+        amounts = [_parse_float(m.group(1)) for m in _AMOUNT_RE.finditer(cleaned)]
+        room_rate = _parse_float(room_rate_match.group(1)) if room_rate_match else 0.0
+        claimed_amount = amounts[0] if amounts else None
+
+        if member_match and claimed_amount is not None:
+            return RouteDecision(
+                intent="claim_adjudication",
+                policy_code=policy_match.group(1).upper() if policy_match else None,
+                member_id=member_match.group(1).upper(),
+                claim_date=date_match.group(1) if date_match else date(2026, 6, 1).isoformat(),
+                claim_type=_infer_claim_type(lower_q),
+                claimed_amount_inr=claimed_amount,
+                room_days=int(room_days_match.group(1)) if room_days_match else 0,
+                daily_room_rate_inr=room_rate,
+                is_icu="icu" in lower_q,
+                is_emergency_accident=("accident" in lower_q or "trauma" in lower_q),
+                is_pre_existing_related=("pre-existing" in lower_q or "ped" in lower_q),
+                is_disputed_ped="disputed" in lower_q,
+                is_named_procedure=any(
+                    w in lower_q for w in ("cataract", "hernia", "joint replacement", "sinusitis")
+                ),
+                is_excluded_procedure=any(
+                    w in lower_q for w in ("cosmetic", "experimental", "dental", "optical")
+                ),
+                delay_hours=float(delay_match.group(1)) if delay_match else 0.0,
+            )
+
+        return RouteDecision(
+            intent="policy_qa",
+            policy_code=policy_match.group(1).upper() if policy_match else None,
+            member_id=member_match.group(1).upper() if member_match else None,
+        )
+
+    def grade_evidence(self, query: str, chunks: list[PolicyChunk]) -> RelevanceGrade:
+        query_terms = {
+            tok for tok in tokenize_policy_text(query) if tok not in _STOPWORDS and len(tok) > 1
+        }
+        if not chunks or not query_terms:
+            return RelevanceGrade(
+                is_relevant=False,
+                reasoning="No policy chunks retrieved for grading.",
+                rewritten_query=query,
+            )
+
+        best_overlap = 0
+        for chunk in chunks:
+            chunk_terms = set(tokenize_policy_text(chunk.text))
+            overlap = len(query_terms & chunk_terms)
+            if overlap > best_overlap:
+                best_overlap = overlap
+
+        required_overlap = 1 if len(query_terms) <= 2 else 2
+        if best_overlap >= required_overlap:
+            return RelevanceGrade(
+                is_relevant=True,
+                reasoning=f"Retrieved evidence shares {best_overlap} domain terms with query.",
+            )
+
+        rewritten = query
+        lower_q = query.lower()
+        for trigger, expansion in _SYNONYM_REWRITES.items():
+            if trigger in lower_q:
+                rewritten = expansion
+                break
+
+        return RelevanceGrade(
+            is_relevant=False,
+            reasoning=f"Insufficient lexical/domain overlap ({best_overlap} matching terms).",
+            rewritten_query=rewritten,
+        )
+
+    def synthesize_answer(
+        self,
+        query: str,
+        chunks: list[PolicyChunk],
+        payout: PayoutBreakdown | None,
+    ) -> FinalAnswer:
+        citations = [
+            Citation(chunk_id=c.chunk_id, doc_id=c.doc_id, section_path=c.section_path)
+            for c in chunks[:2]
+        ]
+
+        if payout is not None:
+            if not payout.eligible:
+                answer = (
+                    f"Claim under {payout.policy_code} is NOT eligible. "
+                    f"Reason: {payout.denial_reason} "
+                    f"Approved payout: INR 0.00."
+                )
+            else:
+                answer = (
+                    f"Claim under {payout.policy_code} is eligible. "
+                    f"Claimed: INR {payout.claimed_amount_inr:,.2f}; "
+                    f"Room rent disallowed: INR {payout.room_rent_disallowed_inr:,.2f}; "
+                    f"Deductible: INR {payout.deductible_applied_inr:,.2f}; "
+                    f"Co-pay: INR {payout.copay_applied_inr:,.2f}; "
+                    f"Approved payout: INR {payout.approved_payout_inr:,.2f}."
+                )
+            if citations:
+                tags = ", ".join(f"[{c.chunk_id}]" for c in citations)
+                answer = f"{answer} Supporting clauses: {tags}."
+            return FinalAnswer(
+                answer=answer,
+                citations=citations,
+                abstained=False,
+                requires_human_approval=payout.requires_human_approval,
+                escalation_reasons=list(payout.escalation_reasons),
+                approved_payout_inr=payout.approved_payout_inr,
+            )
+
+        if not chunks:
+            return FinalAnswer(
+                answer="I do not have sufficient policy evidence to answer this question.",
+                citations=[],
+                abstained=True,
+            )
+
+        lead = chunks[0]
+        return FinalAnswer(
+            answer=f"Based on [{lead.chunk_id}] ({lead.section_path}): {lead.raw_text}",
+            citations=citations,
+            abstained=False,
+        )
+
+
+class GeminiAgentLLM:
+    """Real Gemini structured-output LLM adapter using the official google-genai SDK."""
+
+    def __init__(
+        self,
+        model: str = "gemini-2.5-flash",
+        api_key: str | None = None,
+    ) -> None:
+        from google import genai
+
+        resolved_key = api_key or os.environ.get("GEMINI_API_KEY")
+        if not resolved_key:
+            raise ValueError("GEMINI_API_KEY must be set to use GeminiAgentLLM")
+        self.model = model
+        self._client = genai.Client(api_key=resolved_key)
+
+    def _structured_call(self, prompt: str, schema: type) -> object:
+        from google.genai import types
+
+        response = self._client.models.generate_content(
+            model=self.model,
+            contents=prompt,
+            config=types.GenerateContentConfig(
+                temperature=0.0,
+                response_mime_type="application/json",
+                response_schema=schema,
+            ),
+        )
+        return schema.model_validate_json(response.text)
+
+    def route_query(self, query: str) -> RouteDecision:
+        prompt = (
+            "You are a strict insurance compliance router. Classify the user request into "
+            "'policy_qa', 'claim_adjudication' (only when a member_id and claimed_amount_inr "
+            "are provided), or 'clarify'. Extract structured fields accurately without guessing.\n"
+            f"User query: {query}"
+        )
+        return self._structured_call(prompt, RouteDecision)  # type: ignore[return-value]
+
+    def grade_evidence(self, query: str, chunks: list[PolicyChunk]) -> RelevanceGrade:
+        context = "\n\n".join(f"[{c.chunk_id}] {c.text}" for c in chunks)
+        prompt = (
+            "Evaluate whether the retrieved policy clauses contain direct evidence to answer "
+            "the user query. If not, set is_relevant=false and provide a concise rewritten_query "
+            "using standard insurance terminology.\n"
+            f"Query: {query}\n\nRetrieved clauses:\n{context}"
+        )
+        return self._structured_call(prompt, RelevanceGrade)  # type: ignore[return-value]
+
+    def synthesize_answer(
+        self,
+        query: str,
+        chunks: list[PolicyChunk],
+        payout: PayoutBreakdown | None,
+    ) -> FinalAnswer:
+        context = "\n\n".join(
+            f"[{c.chunk_id}] ({c.doc_id} | {c.section_path}): {c.raw_text}" for c in chunks
+        )
+        payout_json = payout.model_dump_json(indent=2) if payout else "None"
+        prompt = (
+            "Answer the user strictly from the provided policy clauses and deterministic payout "
+            "breakdown. Never invent numbers or cite chunk IDs not listed below. If evidence is "
+            "insufficient, set abstained=true.\n"
+            f"Query: {query}\n\nDeterministic payout breakdown:\n{payout_json}\n\n"
+            f"Policy clauses:\n{context}"
+        )
+        return self._structured_call(prompt, FinalAnswer)  # type: ignore[return-value]

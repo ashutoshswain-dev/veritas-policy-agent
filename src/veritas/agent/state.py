@@ -1,0 +1,64 @@
+from __future__ import annotations
+
+from typing import Literal, TypedDict
+
+from pydantic import BaseModel, Field
+
+from veritas.ingestion.models import PolicyChunk
+from veritas.tools.models import ClaimType, MemberPolicyRecord, PayoutBreakdown
+
+
+class RouteDecision(BaseModel):
+    intent: Literal["policy_qa", "claim_adjudication", "clarify"]
+    policy_code: str | None = None
+    member_id: str | None = None
+    claim_date: str | None = None
+    claim_type: ClaimType | None = None
+    claimed_amount_inr: float | None = None
+    room_days: int = 0
+    daily_room_rate_inr: float = 0.0
+    is_icu: bool = False
+    is_emergency_accident: bool = False
+    is_pre_existing_related: bool = False
+    is_disputed_ped: bool = False
+    is_named_procedure: bool = False
+    is_excluded_procedure: bool = False
+    delay_hours: float = 0.0
+    clarification_question: str | None = None
+
+
+class RelevanceGrade(BaseModel):
+    is_relevant: bool
+    reasoning: str
+    rewritten_query: str | None = None
+
+
+class Citation(BaseModel):
+    chunk_id: str
+    doc_id: str
+    section_path: str
+
+
+class FinalAnswer(BaseModel):
+    answer: str
+    citations: list[Citation] = Field(default_factory=list)
+    abstained: bool = False
+    requires_human_approval: bool = False
+    escalation_reasons: list[str] = Field(default_factory=list)
+    approved_payout_inr: float | None = None
+
+
+class AgentState(TypedDict, total=False):
+    query: str
+    active_query: str
+    route: RouteDecision | None
+    retrieved_chunks: list[PolicyChunk]
+    retrieval_scores: list[float]
+    evidence_relevant: bool
+    grade_reasoning: str
+    rewrite_count: int
+    max_rewrites: int
+    member_policy: MemberPolicyRecord | None
+    payout_breakdown: PayoutBreakdown | None
+    final_answer: FinalAnswer | None
+    trace: list[str]
