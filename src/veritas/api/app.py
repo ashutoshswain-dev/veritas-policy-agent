@@ -19,11 +19,13 @@ from veritas.api.schemas import (
     ApprovalRequest,
     AuditTrailResponse,
     HealthResponse,
+    IngestResult,
+    PolicyIngestRequest,
     QueryRequest,
     QueryResponse,
     ThreadStateResponse,
 )
-from veritas.ingestion.chunker import load_policy_corpus
+from veritas.ingestion.registry import PolicyCorpusManager
 from veritas.observability.audit import AuditLedger
 from veritas.observability.logging import get_logger, log_event
 from veritas.retrieval.embedder import (
@@ -84,7 +86,6 @@ def create_app(
     embedder: Embedder | None = None,
     llm: AgentLLM | None = None,
 ) -> FastAPI:
-    chunks = load_policy_corpus(Path(policies_dir))
     if embedder is None:
         resolved_embedder, embedder_mode = _build_default_embedder()
     else:
@@ -98,17 +99,25 @@ def create_app(
         llm_mode = type(llm).__name__
 
     base_dir = Path(db_path).parent
+    corpus_manager = PolicyCorpusManager(
+        policies_dir=policies_dir,
+        state_db_path=base_dir / "ingestion.db",
+    )
     resolved_vector_path = (
         Path(vector_db_path) if vector_db_path is not None else base_dir / "vectors.db"
     )
     vector_store = SqliteVectorStore(resolved_vector_path)
     reranker = LexicalOverlapReranker()
-    retriever = HybridRetriever(
-        chunks=chunks,
-        embedder=resolved_embedder,
-        vector_store=vector_store,
-        reranker=reranker,
-    )
+
+    def _make_retriever() -> HybridRetriever:
+        return HybridRetriever(
+            chunks=corpus_manager.chunks,
+            embedder=resolved_embedder,
+            vector_store=vector_store,
+            reranker=reranker,
+        )
+
+    retriever = _make_retriever()
     db = PolicyDatabase(db_path)
     db.seed_sample_data()
     checkpointer, checkpoint_conn = create_sqlite_checkpointer(checkpoint_db_path)
@@ -130,7 +139,7 @@ def create_app(
         log_event(
             logger,
             "veritas_api_started",
-            chunks_indexed=len(chunks),
+            chunks_indexed=len(corpus_manager.chunks),
             llm_mode=llm_mode,
             embedder_mode=embedder_mode,
         )
@@ -142,7 +151,7 @@ def create_app(
 
     api = FastAPI(
         title="Veritas Policy & Compliance Agent API",
-        version="0.2.0",
+        version="0.3.0",
         lifespan=lifespan,
     )
 
@@ -158,10 +167,44 @@ def create_app(
     def health() -> HealthResponse:
         return HealthResponse(
             status="ok",
-            chunks_indexed=len(chunks),
+            chunks_indexed=len(corpus_manager.chunks),
             llm_mode=llm_mode,
             embedder_mode=embedder_mode,
         )
+
+    @api.post("/v1/policies/ingest", response_model=IngestResult)
+    def ingest_policy(
+        req: PolicyIngestRequest,
+        request: Request,
+        principal: AdminPrincipal,
+    ) -> IngestResult:
+        nonlocal retriever, graph
+        req_id = getattr(request.state, "request_id", _resolve_request_id(request))
+        ingested = corpus_manager.ingest_markdown_document(
+            doc_id=req.doc_id,
+            title=req.title,
+            category=req.category,
+            effective_date=req.effective_date,
+            body_markdown=req.body_markdown,
+        )
+        if not ingested.deduplicated:
+            retriever = _make_retriever()
+            graph = build_policy_agent_graph(
+                retriever=retriever,
+                db=db,
+                llm=resolved_llm,
+                checkpointer=checkpointer,
+            )
+
+        audit.append_event(
+            thread_id=f"policy-{ingested.doc_id}",
+            request_id=req_id,
+            actor_key_id=principal.key_id,
+            actor_role=principal.role,
+            event_type="POLICY_INGESTED",
+            payload=ingested.model_dump(mode="json"),
+        )
+        return ingested
 
     @api.post("/v1/query", response_model=QueryResponse)
     def run_query(

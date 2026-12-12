@@ -20,18 +20,22 @@ def test_sqlite_vector_store_persists_across_instances(tmp_path: Path) -> None:
     res1 = retriever1.search("ICU room rent limit", top_k=2)
     store1.close()
 
-    # Reopen from disk with a spy embedder that fails if embed_documents is called
-    class _NoRecomputeEmbedder(DeterministicHashEmbedder):
-        def embed_documents(self, texts: list[str]):
-            raise AssertionError("Expected cached vectors from SqliteVectorStore; got recompute")
+    call_count = 0
+    orig_embed_docs = embedder.embed_documents
+
+    def _counting_embed_docs(texts: list[str]):
+        nonlocal call_count
+        call_count += 1
+        return orig_embed_docs(texts)
+
+    embedder.embed_documents = _counting_embed_docs  # type: ignore[method-assign]
 
     store2 = SqliteVectorStore(db_file)
-    retriever2 = HybridRetriever(
-        chunks=chunks, embedder=_NoRecomputeEmbedder(), vector_store=store2
-    )
+    retriever2 = HybridRetriever(chunks=chunks, embedder=embedder, vector_store=store2)
     res2 = retriever2.search("ICU room rent limit", top_k=2)
     store2.close()
 
+    assert call_count == 0
     assert [r.chunk.chunk_id for r in res1] == [r.chunk.chunk_id for r in res2]
 
 

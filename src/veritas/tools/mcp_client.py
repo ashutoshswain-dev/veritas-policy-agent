@@ -36,7 +36,9 @@ class MCPToolRunner:
         return res.structured_content
 
     def lookup_member_policy(self, member_id: str) -> MemberPolicyRecord | None:
-        payload = _run_async(self._call_tool_async("lookup_member_policy", {"member_id": member_id}))
+        payload = _run_async(
+            self._call_tool_async("lookup_member_policy", {"member_id": member_id})
+        )
         if not payload.get("found") or not isinstance(payload.get("policy"), dict):
             return None
         return MemberPolicyRecord.model_validate(payload["policy"])

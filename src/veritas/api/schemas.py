@@ -5,6 +5,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from veritas.agent.state import FinalAnswer
+from veritas.ingestion.registry import IngestResult
 from veritas.observability.audit import AuditEvent
 
 
@@ -14,6 +15,14 @@ class QueryRequest(BaseModel):
         default=None,
         description="Optional thread ID for persistent LangGraph checkpointing",
     )
+
+
+class PolicyIngestRequest(BaseModel):
+    doc_id: str = Field(..., min_length=2, max_length=32)
+    title: str = Field(..., min_length=2, max_length=200)
+    category: str = Field(default="compliance_policy", min_length=2, max_length=80)
+    effective_date: str = Field(default="2026-01-01", min_length=8, max_length=32)
+    body_markdown: str = Field(..., min_length=10, max_length=50000)
 
 
 class ApprovalRequest(BaseModel):
