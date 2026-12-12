@@ -3,6 +3,7 @@ from datetime import date
 from pathlib import Path
 
 import pytest
+from mcp import Client
 
 from veritas.tools.calculator import calculate_claim_payout
 from veritas.tools.db import PolicyDatabase
@@ -155,25 +156,30 @@ def test_pol309_travel_delay_and_overseas_medical(seeded_db: PolicyDatabase) -> 
 
 def test_mcp_server_registers_and_executes_tools(seeded_db: PolicyDatabase) -> None:
     server = create_mcp_server(seeded_db)
-    tools = asyncio.run(server.list_tools())
-    tool_names = {tool.name for tool in tools}
-    assert {
-        "lookup_member_policy",
-        "get_member_claim_history",
-        "calculate_policy_payout",
-    }.issubset(tool_names)
 
-    result = asyncio.run(
-        server.call_tool(
-            "calculate_policy_payout",
-            {
-                "member_id": "MEM-1001",
-                "claim_date": "2026-06-01",
-                "claim_type": "hospitalization",
-                "claimed_amount_inr": 80000.0,
-                "room_days": 4,
-                "daily_room_rate_inr": 7000.0,
-            },
-        )
-    )
-    assert "62000.0" in str(result)
+    async def _exercise_mcp() -> None:
+        async with Client(server) as client:
+            listed = await client.list_tools()
+            tool_names = {tool.name for tool in listed.tools}
+            assert {
+                "lookup_member_policy",
+                "get_member_claim_history",
+                "calculate_policy_payout",
+            }.issubset(tool_names)
+
+            result = await client.call_tool(
+                "calculate_policy_payout",
+                {
+                    "member_id": "MEM-1001",
+                    "claim_date": "2026-06-01",
+                    "claim_type": "hospitalization",
+                    "claimed_amount_inr": 80000.0,
+                    "room_days": 4,
+                    "daily_room_rate_inr": 7000.0,
+                },
+            )
+            assert result.is_error is False
+            assert result.structured_content is not None
+            assert result.structured_content["breakdown"]["approved_payout_inr"] == 62000.0
+
+    asyncio.run(_exercise_mcp())

@@ -4,16 +4,16 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
 
 from veritas.tools.calculator import calculate_claim_payout
 from veritas.tools.db import DEFAULT_DB_PATH, PolicyDatabase
 from veritas.tools.models import ClaimType, PayoutCalculationRequest
 
 
-def create_mcp_server(db: PolicyDatabase) -> FastMCP:
-    """Create a FastMCP server exposing read-only policy lookups and payout math."""
-    mcp = FastMCP("veritas-policy-tools")
+def create_mcp_server(db: PolicyDatabase) -> MCPServer:
+    """Create an MCP v2 server exposing read-only policy lookups and payout math."""
+    mcp = MCPServer("veritas-policy-tools")
 
     @mcp.tool()
     def lookup_member_policy(member_id: str) -> dict[str, Any]:
