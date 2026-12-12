@@ -1,0 +1,16 @@
+services:
+  veritas-api:
+    build: .
+    container_name: veritas-policy-agent
+    ports:
+      - "8000:8000"
+    environment:
+      - VERITAS_EMBEDDER=${VERITAS_EMBEDDER:-hash}
+      - VERITAS_LLM=${VERITAS_LLM:-auto}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+    volumes:
+      - veritas_data:/app/data
+    restart: unless-stopped
+
+volumes:
+  veritas_data:
