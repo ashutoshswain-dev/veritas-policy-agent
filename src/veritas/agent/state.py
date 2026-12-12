@@ -46,6 +46,11 @@ class FinalAnswer(BaseModel):
     requires_human_approval: bool = False
     escalation_reasons: list[str] = Field(default_factory=list)
     approved_payout_inr: float | None = None
+    human_review_status: Literal["NOT_REQUIRED", "PENDING", "APPROVED", "REJECTED"] = (
+        "NOT_REQUIRED"
+    )
+    reviewer: str | None = None
+    reviewer_notes: str | None = None
 
 
 class AgentState(TypedDict, total=False):

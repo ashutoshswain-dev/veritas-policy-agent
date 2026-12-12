@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+import sqlite3
 from datetime import date
-from typing import Any
+from pathlib import Path
+from typing import Any, Literal
 
 from langgraph.checkpoint.memory import MemorySaver
+from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import END, START, StateGraph
+from langgraph.types import interrupt
 
 from veritas.agent.llm import AgentLLM
 from veritas.agent.state import AgentState, FinalAnswer
@@ -14,6 +18,16 @@ from veritas.tools.db import PolicyDatabase
 from veritas.tools.models import PayoutCalculationRequest
 
 
+def create_sqlite_checkpointer(db_path: Path | str) -> tuple[SqliteSaver, sqlite3.Connection]:
+    """Create and initialize a persistent SQLite checkpointer for LangGraph threads."""
+    path = Path(db_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(path), check_same_thread=False)
+    saver = SqliteSaver(conn)
+    saver.setup()
+    return saver, conn
+
+
 def build_policy_agent_graph(
     retriever: HybridRetriever,
     db: PolicyDatabase,
@@ -21,7 +35,7 @@ def build_policy_agent_graph(
     max_rewrites: int = 2,
     checkpointer: Any | None = None,
 ) -> Any:
-    """Compile the stateful, cyclic LangGraph policy adjudication workflow."""
+    """Compile the stateful, cyclic LangGraph policy adjudication workflow with HITL interrupt."""
 
     def router_node(state: AgentState) -> dict[str, Any]:
         query = state["query"]
@@ -170,17 +184,58 @@ def build_policy_agent_graph(
                     if reason not in escalation_reasons:
                         escalation_reasons.append(reason)
 
+        review_status: Literal["NOT_REQUIRED", "PENDING"] = (
+            "PENDING" if requires_hitl else "NOT_REQUIRED"
+        )
+
         verified = draft.model_copy(
             update={
                 "citations": verified_citations,
                 "requires_human_approval": requires_hitl,
                 "escalation_reasons": escalation_reasons,
                 "approved_payout_inr": approved_payout,
+                "human_review_status": review_status,
             }
         )
         trace = list(state.get("trace", [])) + ["synthesize"]
         return {
             "final_answer": verified,
+            "trace": trace,
+        }
+
+    def human_review_node(state: AgentState) -> dict[str, Any]:
+        final = state["final_answer"]
+        if final is None:
+            raise ValueError("human_review_node invoked without a synthesized final_answer")
+
+        decision = interrupt(
+            {
+                "action": "underwriter_approval_required",
+                "approved_payout_inr": final.approved_payout_inr,
+                "escalation_reasons": final.escalation_reasons,
+                "proposed_answer": final.answer,
+            }
+        )
+
+        approved = bool(decision.get("approved", False))
+        reviewer = str(decision.get("reviewer", "Underwriter"))
+        notes = str(decision.get("notes", "")).strip()
+        status: Literal["APPROVED", "REJECTED"] = "APPROVED" if approved else "REJECTED"
+        final_payout = final.approved_payout_inr if approved else 0.0
+
+        note_clause = f" — {notes}" if notes else ""
+        updated_final = final.model_copy(
+            update={
+                "answer": f"{final.answer} [Human review: {status} by {reviewer}{note_clause}]",
+                "approved_payout_inr": final_payout,
+                "human_review_status": status,
+                "reviewer": reviewer,
+                "reviewer_notes": notes or None,
+            }
+        )
+        trace = list(state.get("trace", [])) + ["human_review"]
+        return {
+            "final_answer": updated_final,
             "trace": trace,
         }
 
@@ -201,6 +256,12 @@ def build_policy_agent_graph(
             return "synthesize"
         return "abstain"
 
+    def route_after_synthesize(state: AgentState) -> str:
+        final = state.get("final_answer")
+        if final is not None and final.requires_human_approval:
+            return "human_review"
+        return END
+
     builder = StateGraph(AgentState)
     builder.add_node("router", router_node)
     builder.add_node("clarify", clarify_node)
@@ -210,6 +271,7 @@ def build_policy_agent_graph(
     builder.add_node("rewrite_query", rewrite_query_node)
     builder.add_node("abstain", abstain_node)
     builder.add_node("synthesize", synthesize_node)
+    builder.add_node("human_review", human_review_node)
 
     builder.add_edge(START, "router")
     builder.add_conditional_edges(
@@ -234,7 +296,15 @@ def build_policy_agent_graph(
         },
     )
     builder.add_edge("rewrite_query", "retrieve")
-    builder.add_edge("synthesize", END)
+    builder.add_conditional_edges(
+        "synthesize",
+        route_after_synthesize,
+        {
+            "human_review": "human_review",
+            END: END,
+        },
+    )
+    builder.add_edge("human_review", END)
     builder.add_edge("abstain", END)
 
     return builder.compile(checkpointer=checkpointer or MemorySaver())
