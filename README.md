@@ -1,5 +1,7 @@
 # Veritas Policy & Compliance Adjudication Agent
 
+[![CI — Lint, Test & Eval Gate](https://github.com/ashutoshswain-dev/veritas-policy-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/ashutoshswain-dev/veritas-policy-agent/actions/workflows/ci.yml)
+
 A production-structured **Agentic AI & Hybrid RAG** backend for enterprise policy Q&A and insurance claim adjudication. Built with **LangGraph**, **Hybrid Retrieval (Lucene-style BM25 + Dense Embeddings + Reciprocal Rank Fusion)**, **MCP SDK v2 deterministic tools**, **persistent SQLite Human-in-the-Loop (`interrupt()` / `Command(resume=...)`)**, **FastAPI SSE streaming**, and an **automated CI evaluation gate**.
 
 ## Core Capabilities
@@ -67,12 +69,12 @@ VERITAS_EMBEDDER=local uvicorn veritas.api.app:app --reload
 
 ```bash
 # 1. Policy Q&A with grounded citations
-curl -s -X POST [http://127.0.0.1:8000/v1/query](http://127.0.0.1:8000/v1/query) \
+curl -s -X POST http://127.0.0.1:8000/v1/query \
   -H "Content-Type: application/json" \
   -d '{"query": "What is the ICU room rent limit in POL-204?"}' | jq
 
 # 2. High-value claim (> INR 150,000) -> pauses at LangGraph interrupt()
-curl -s -X POST [http://127.0.0.1:8000/v1/query](http://127.0.0.1:8000/v1/query) \
+curl -s -X POST http://127.0.0.1:8000/v1/query \
   -H "Content-Type: application/json" \
   -d '{
     "thread_id": "claim-demo-1",
@@ -80,7 +82,7 @@ curl -s -X POST [http://127.0.0.1:8000/v1/query](http://127.0.0.1:8000/v1/query)
   }' | jq
 
 # 3. Underwriter resumes the persisted checkpoint
-curl -s -X POST [http://127.0.0.1:8000/v1/threads/claim-demo-1/approve](http://127.0.0.1:8000/v1/threads/claim-demo-1/approve) \
+curl -s -X POST http://127.0.0.1:8000/v1/threads/claim-demo-1/approve \
   -H "Content-Type: application/json" \
   -d '{
     "approved": true,
@@ -89,7 +91,7 @@ curl -s -X POST [http://127.0.0.1:8000/v1/threads/claim-demo-1/approve](http://1
   }' | jq
 
 # 4. Stream live graph node transitions over SSE
-curl -N -X POST [http://127.0.0.1:8000/v1/query/stream](http://127.0.0.1:8000/v1/query/stream) \
+curl -N -X POST http://127.0.0.1:8000/v1/query/stream \
   -H "Content-Type: application/json" \
   -d '{"query": "Lost suitcase compensation details?"}'
 ```

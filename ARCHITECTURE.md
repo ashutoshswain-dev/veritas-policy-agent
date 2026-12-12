@@ -62,7 +62,7 @@ START
 
 ## 4. Honest Error Analysis (Eval Case `PARA-03`)
 
-Across the 33-case golden suite (`evals/local_semantic_report.json`), **32/33 cases pass (96.97%)**. The single failure is intentional to preserve and analyze:
+Across the 33-case golden suite (`evals/local_semantic_report.json`), **32/33 cases pass (96.97%)**. The single failure is intentionally preserved and documented:
 - **Query (`PARA-03`):** *"Do senior policyholders pay an extra percentage on medical bills?"*
 - **Expected:** `POL-204::0002` (Senior citizen 15% co-payment).
 - **Observed (Rule LLM mode):** Hybrid retrieval ranks `POL-309::0004` (*Overseas Emergency Medical*) and `POL-204::0006` above `POL-204::0002` in top-2 citations because the deterministic lexical overlap grader accepted weak overlap (`"medical"` + `"pay"`) on the first pass instead of triggering `rewrite_query`.
