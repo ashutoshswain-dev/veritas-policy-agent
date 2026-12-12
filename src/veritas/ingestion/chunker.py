@@ -1,0 +1,136 @@
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+from veritas.ingestion.models import DocumentMetadata, PolicyChunk
+
+_HEADING_RE = re.compile(r"^(#{1,3})\s+(.+?)\s*$")
+
+
+def parse_frontmatter(raw_content: str, source_path: str) -> tuple[DocumentMetadata, str]:
+    """Extract simple key: value YAML frontmatter and return (metadata, body)."""
+    lines = raw_content.splitlines()
+    if not lines or lines[0].strip() != "---":
+        raise ValueError(f"Missing YAML frontmatter in {source_path}")
+
+    end_idx = None
+    for idx in range(1, len(lines)):
+        if lines[idx].strip() == "---":
+            end_idx = idx
+            break
+
+    if end_idx is None:
+        raise ValueError(f"Unterminated YAML frontmatter in {source_path}")
+
+    meta_dict: dict[str, str] = {"source_path": source_path}
+    for line in lines[1:end_idx]:
+        if ":" not in line:
+            continue
+        key, value = line.split(":", 1)
+        meta_dict[key.strip()] = value.strip()
+
+    body = "\n".join(lines[end_idx + 1 :]).strip()
+    return DocumentMetadata(**meta_dict), body
+
+
+def _window_words(text: str, max_words: int, overlap_words: int) -> list[str]:
+    """Split text into overlapping word windows while guaranteeing forward progress."""
+    if max_words <= 0:
+        raise ValueError("max_words must be > 0")
+    if overlap_words < 0 or overlap_words >= max_words:
+        raise ValueError("overlap_words must satisfy 0 <= overlap_words < max_words")
+
+    words = text.split()
+    if not words:
+        return []
+    if len(words) <= max_words:
+        return [" ".join(words)]
+
+    chunks: list[str] = []
+    step = max_words - overlap_words
+    for start in range(0, len(words), step):
+        window = words[start : start + max_words]
+        chunks.append(" ".join(window))
+        if start + max_words >= len(words):
+            break
+    return chunks
+
+
+def chunk_markdown_document(
+    raw_content: str,
+    source_path: str,
+    max_words: int = 120,
+    overlap_words: int = 20,
+) -> list[PolicyChunk]:
+    """Parse a policy Markdown file into structure-aware, citation-ready chunks."""
+    metadata, body = parse_frontmatter(raw_content, source_path=source_path)
+
+    heading_stack: list[tuple[int, str]] = []
+    sections: list[tuple[str, str]] = []
+    buffer: list[str] = []
+
+    def flush_buffer() -> None:
+        section_text = "\n".join(buffer).strip()
+        if section_text:
+            section_path = " > ".join(title for _, title in heading_stack) or "General"
+            sections.append((section_path, section_text))
+        buffer.clear()
+
+    for line in body.splitlines():
+        match = _HEADING_RE.match(line)
+        if match:
+            flush_buffer()
+            level = len(match.group(1))
+            title = match.group(2)
+            while heading_stack and heading_stack[-1][0] >= level:
+                heading_stack.pop()
+            heading_stack.append((level, title))
+        else:
+            buffer.append(line)
+
+    flush_buffer()
+
+    policy_chunks: list[PolicyChunk] = []
+    chunk_counter = 1
+    for section_path, section_text in sections:
+        windows = _window_words(section_text, max_words=max_words, overlap_words=overlap_words)
+        for window_text in windows:
+            contextualized_text = (
+                f"[{metadata.doc_id}] {metadata.title} | {section_path}\n{window_text}"
+            )
+            policy_chunks.append(
+                PolicyChunk(
+                    chunk_id=f"{metadata.doc_id}::{chunk_counter:04d}",
+                    doc_id=metadata.doc_id,
+                    title=metadata.title,
+                    category=metadata.category,
+                    section_path=section_path,
+                    text=contextualized_text,
+                    raw_text=window_text,
+                    word_count=len(window_text.split()),
+                )
+            )
+            chunk_counter += 1
+
+    return policy_chunks
+
+
+def load_policy_corpus(
+    policies_dir: Path,
+    max_words: int = 120,
+    overlap_words: int = 20,
+) -> list[PolicyChunk]:
+    """Load and chunk all .md policy files deterministically sorted by filename."""
+    chunks: list[PolicyChunk] = []
+    for md_file in sorted(policies_dir.glob("*.md")):
+        raw = md_file.read_text(encoding="utf-8")
+        chunks.extend(
+            chunk_markdown_document(
+                raw_content=raw,
+                source_path=str(md_file),
+                max_words=max_words,
+                overlap_words=overlap_words,
+            )
+        )
+    return chunks
