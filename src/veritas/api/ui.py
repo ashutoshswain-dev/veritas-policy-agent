@@ -549,8 +549,7 @@ UNDERWRITER_WORKBENCH_HTML = r"""<!DOCTYPE html>
 
     function renderMarkdown(raw) {
       const escaped = escapeHtml(raw || "");
-      const lines = escaped.split("
-");
+      const lines = escaped.split("\n");
       let html = "";
       let inList = false;
 
@@ -827,14 +826,11 @@ UNDERWRITER_WORKBENCH_HTML = r"""<!DOCTYPE html>
           const { done, value } = await reader.read();
           if (done) break;
           buffer += decoder.decode(value, { stream: true });
-          const frames = buffer.split("
-
-");
+          const frames = buffer.split("\n\n");
           buffer = frames.pop() || "";
 
           for (const frame of frames) {
-            const lines = frame.split("
-");
+            const lines = frame.split("\n");
             const eventLine = lines.find((l) => l.startsWith("event:"));
             const dataLine = lines.find((l) => l.startsWith("data:"));
             if (!dataLine) continue;
