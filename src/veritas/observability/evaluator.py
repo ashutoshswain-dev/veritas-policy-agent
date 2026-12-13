@@ -14,6 +14,7 @@ from veritas.agent.llm import AgentLLM
 from veritas.ingestion.chunker import load_policy_corpus
 from veritas.retrieval.embedder import Embedder
 from veritas.retrieval.hybrid import HybridRetriever
+from veritas.retrieval.reranker import Reranker
 from veritas.tools.db import PolicyDatabase
 
 
@@ -139,6 +140,7 @@ def run_evaluation_suite(
     policies_dir: Path,
     embedder: Embedder,
     llm: AgentLLM,
+    reranker: Reranker | None = None,
 ) -> EvalReport:
     cases = load_golden_dataset(dataset_path)
     chunks = load_policy_corpus(policies_dir)
@@ -150,7 +152,11 @@ def run_evaluation_suite(
         chunks=chunks, embedder=embedder, bm25_weight=0.0, dense_weight=1.0
     )
     hybrid_retriever = HybridRetriever(
-        chunks=chunks, embedder=embedder, bm25_weight=1.0, dense_weight=1.0
+        chunks=chunks,
+        embedder=embedder,
+        reranker=reranker,
+        bm25_weight=1.0,
+        dense_weight=1.0,
     )
 
     ablation = [

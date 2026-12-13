@@ -5,11 +5,20 @@ import sys
 from pathlib import Path
 
 from veritas.agent.llm import AgentLLM, DeterministicRuleLLM, GeminiAgentLLM
-from veritas.observability.evaluator import EvalReport, run_evaluation_suite, save_report
+from veritas.observability.evaluator import (
+    EvalReport,
+    run_evaluation_suite,
+    save_report,
+)
 from veritas.retrieval.embedder import (
     DeterministicHashEmbedder,
     Embedder,
     LocalSentenceEmbedder,
+)
+from veritas.retrieval.reranker import (
+    CrossEncoderReranker,
+    LexicalOverlapReranker,
+    Reranker,
 )
 
 
@@ -17,6 +26,12 @@ def _select_embedder(name: str) -> Embedder:
     if name == "local":
         return LocalSentenceEmbedder()
     return DeterministicHashEmbedder()
+
+
+def _select_reranker(name: str) -> Reranker:
+    if name == "cross_encoder":
+        return CrossEncoderReranker()
+    return LexicalOverlapReranker()
 
 
 def _select_llm(name: str) -> AgentLLM:
@@ -59,6 +74,9 @@ def main() -> int:
     parser.add_argument("--dataset", type=Path, default=Path("evals/golden_dataset.jsonl"))
     parser.add_argument("--policies", type=Path, default=Path("data/policies"))
     parser.add_argument("--embedder", choices=["hash", "local"], default="hash")
+    parser.add_argument(
+        "--reranker", choices=["lexical", "cross_encoder"], default="lexical"
+    )
     parser.add_argument("--llm", choices=["rule", "gemini"], default="rule")
     parser.add_argument("--output", type=Path, default=None)
     parser.add_argument(
@@ -73,6 +91,7 @@ def main() -> int:
         policies_dir=args.policies,
         embedder=_select_embedder(args.embedder),
         llm=_select_llm(args.llm),
+        reranker=_select_reranker(args.reranker),
     )
     _print_summary(report)
 
