@@ -101,7 +101,22 @@ def _build_default_reranker() -> Reranker:
     return LexicalOverlapReranker()
 
 
+def _load_dotenv_if_present(env_path: Path = Path(".env")) -> None:
+    if not env_path.is_file():
+        return
+    for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, val = line.partition("=")
+        key = key.strip()
+        val = val.strip().strip("'").strip('"')
+        if key and key not in os.environ:
+            os.environ[key] = val
+
+
 def _build_default_llm(on_failover: Any = None) -> tuple[AgentLLM, str]:
+    _load_dotenv_if_present()
     if os.environ.get("GEMINI_API_KEY") and os.environ.get("VERITAS_LLM", "auto") != "rule":
         resilient = ResilientAgentLLM(
             primary=GeminiAgentLLM(),
