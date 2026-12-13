@@ -37,7 +37,7 @@ from veritas.retrieval.embedder import (
     LocalSentenceEmbedder,
 )
 from veritas.retrieval.hybrid import HybridRetriever
-from veritas.retrieval.reranker import LexicalOverlapReranker
+from veritas.retrieval.reranker import CrossEncoderReranker, LexicalOverlapReranker, Reranker
 from veritas.retrieval.vector_store import SqliteVectorStore
 from veritas.security.auth import Principal, authenticate_api_key, require_role
 from veritas.security.guardrails import (
@@ -76,6 +76,13 @@ def _build_default_embedder() -> tuple[Embedder, str]:
     if mode == "local":
         return LocalSentenceEmbedder(), "LocalSentenceEmbedder"
     return DeterministicHashEmbedder(), "DeterministicHashEmbedder"
+
+
+def _build_default_reranker() -> Reranker:
+    mode = os.environ.get("VERITAS_RERANKER", "lexical").strip().lower()
+    if mode == "cross_encoder":
+        return CrossEncoderReranker()
+    return LexicalOverlapReranker()
 
 
 def _build_default_llm(on_failover: Any = None) -> tuple[AgentLLM, str]:
@@ -124,7 +131,7 @@ def create_app(
         Path(vector_db_path) if vector_db_path is not None else base_dir / "vectors.db"
     )
     vector_store = SqliteVectorStore(resolved_vector_path)
-    reranker = LexicalOverlapReranker()
+    reranker = _build_default_reranker()
 
     def _make_retriever() -> HybridRetriever:
         return HybridRetriever(
@@ -142,7 +149,6 @@ def create_app(
         Path(audit_db_path) if audit_db_path is not None else base_dir / "audit.db"
     )
     audit = AuditLedger(resolved_audit_path)
-    idempotency_cache: dict[str, QueryResponse] = {}
 
     graph = build_policy_agent_graph(
         retriever=retriever,
@@ -441,8 +447,10 @@ def create_app(
     ) -> QueryResponse:
         req_id = getattr(request.state, "request_id", _resolve_request_id(request))
         cache_key = f"{thread_id}:{idempotency_key}" if idempotency_key else None
-        if cache_key and cache_key in idempotency_cache:
-            return idempotency_cache[cache_key]
+        if cache_key:
+            cached_json = audit.get_idempotent_response(cache_key)
+            if cached_json is not None:
+                return QueryResponse.model_validate_json(cached_json)
 
         config = {"configurable": {"thread_id": thread_id}}
         snapshot = graph.get_state(config)
@@ -511,7 +519,7 @@ def create_app(
             latency_ms=latency_ms,
         )
         if cache_key:
-            idempotency_cache[cache_key] = response
+            audit.save_idempotent_response(cache_key, response.model_dump_json())
         return response
 
     @api.get("/v1/audit/{thread_id}", response_model=AuditTrailResponse)

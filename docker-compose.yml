@@ -6,21 +6,11 @@ services:
       - "8000:8000"
     environment:
       - VERITAS_EMBEDDER=${VERITAS_EMBEDDER:-hash}
+      - VERITAS_RERANKER=${VERITAS_RERANKER:-lexical}
       - VERITAS_LLM=${VERITAS_LLM:-auto}
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}
     volumes:
       - veritas_data:/app/data
-    depends_on:
-      - qdrant
-    restart: unless-stopped
-
-  qdrant:
-    image: qdrant/qdrant:latest
-    container_name: veritas-qdrant
-    ports:
-      - "6333:6333"
-    volumes:
-      - qdrant_storage:/qdrant/storage
     restart: unless-stopped
 
   prometheus:
@@ -36,4 +26,3 @@ services:
 
 volumes:
   veritas_data:
-  qdrant_storage:

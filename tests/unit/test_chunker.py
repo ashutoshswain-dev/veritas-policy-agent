@@ -71,3 +71,34 @@ def test_load_policy_corpus_loads_seeded_policies() -> None:
     doc_ids = {c.doc_id for c in chunks}
     assert {"POL-204", "POL-309"}.issubset(doc_ids)
     assert all(c.word_count > 0 for c in chunks)
+
+
+def test_extract_pdf_text_reads_generated_pdf(tmp_path: Path) -> None:
+    from pypdf import PdfWriter
+    from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+
+    from veritas.ingestion.chunker import extract_pdf_text
+
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=612, height=792)
+    font = DictionaryObject(
+        {
+            NameObject("/Type"): NameObject("/Font"),
+            NameObject("/Subtype"): NameObject("/Type1"),
+            NameObject("/BaseFont"): NameObject("/Helvetica"),
+        }
+    )
+    page[NameObject("/Resources")] = DictionaryObject(
+        {NameObject("/Font"): DictionaryObject({NameObject("/F1"): font})}
+    )
+    stream = DecodedStreamObject()
+    stream.set_data(b"BT /F1 12 Tf 50 700 Td (POL-204 ICU cap INR 10000) Tj ET")
+    page[NameObject("/Contents")] = writer._add_object(stream)
+
+    pdf_file = tmp_path / "sample_policy.pdf"
+    with pdf_file.open("wb") as fh:
+        writer.write(fh)
+
+    extracted = extract_pdf_text(pdf_file)
+    assert "## Page 1" in extracted
+    assert "POL-204 ICU cap INR 10000" in extracted

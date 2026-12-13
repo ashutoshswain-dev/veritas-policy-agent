@@ -21,7 +21,7 @@ class AuditEvent(BaseModel):
 
 
 class AuditLedger:
-    """Append-only audit event log persisted in SQLite."""
+    """Append-only audit event log and durable idempotency store persisted in SQLite."""
 
     def __init__(self, db_path: Path | str) -> None:
         self.db_path = Path(db_path)
@@ -50,7 +50,33 @@ class AuditLedger:
 
                 CREATE INDEX IF NOT EXISTS idx_audit_thread_id
                 ON audit_events (thread_id, event_id);
+
+                CREATE TABLE IF NOT EXISTS idempotency_records (
+                    cache_key TEXT PRIMARY KEY,
+                    response_json TEXT NOT NULL,
+                    recorded_at TEXT NOT NULL
+                );
                 """
+            )
+
+    def get_idempotent_response(self, cache_key: str) -> str | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT response_json FROM idempotency_records WHERE cache_key = ?",
+                (cache_key,),
+            ).fetchone()
+        return str(row["response_json"]) if row is not None else None
+
+    def save_idempotent_response(self, cache_key: str, response_json: str) -> None:
+        now = datetime.now(UTC).isoformat()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO idempotency_records (
+                    cache_key, response_json, recorded_at
+                ) VALUES (?, ?, ?)
+                """,
+                (cache_key, response_json, now),
             )
 
     def append_event(

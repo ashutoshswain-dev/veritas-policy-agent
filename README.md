@@ -2,42 +2,36 @@
 
 [![CI — Lint, Test & Eval Gate](https://github.com/ashutoshswain-dev/veritas-policy-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/ashutoshswain-dev/veritas-policy-agent/actions/workflows/ci.yml)
 
-A production-structured **Agentic AI & Hybrid RAG** backend for enterprise policy Q&A and insurance claim adjudication. Built with **LangGraph**, **Hybrid Retrieval (Lucene-style BM25 + Dense Embeddings + Reciprocal Rank Fusion)**, **MCP SDK v2 deterministic tools**, **persistent SQLite Human-in-the-Loop (`interrupt()` / `Command(resume=...)`)**, **FastAPI SSE streaming**, and an **automated CI evaluation gate**.
+An enterprise-grade **Agentic AI & Hybrid RAG** backend for policy Q&A and insurance claim adjudication. Built with **LangGraph**, **Hybrid Retrieval (Lucene-style BM25 + Dense Embeddings + RRF + Reranking)**, **MCP SDK v2 deterministic tools**, **persistent SQLite Human-in-the-Loop (`interrupt()` / `Command(resume=...)`)**, **RBAC + Prompt-Injection/PII Guardrails**, **Prometheus `/metrics`**, **Underwriter Workbench `/ui`**, and a **50-case CI evaluation gate**.
 
 ## Core Capabilities
 
-- **Structure-Aware Policy Ingestion:** Parses YAML frontmatter and Markdown heading hierarchies into deterministic, citation-ready chunks (`POL-204::0001`).
-- **Hybrid Retrieval from First Principles:** Combines custom Lucene-style BM25 lexical search (preserving exact codes like `POL-204` and `1.2`) with L2-normalized cosine vector search fused via Reciprocal Rank Fusion (`k=60`) and metadata filtering.
-- **Deterministic MCP v2 Tools (`src/veritas/tools/mcp_server.py`):** Exposes SQLite member policy lookups, claim history, and itemized payout adjudication over the official `mcp` v2 `MCPServer` protocol so LLMs never perform financial arithmetic.
-- **Cyclic LangGraph Workflow with Durable HITL:** Routes between Policy Q&A, Claim Adjudication, and Clarification; grades retrieved evidence with a bounded query-rewrite retry loop (`max_rewrites=2`) and explicit abstention; pauses high-value (`> INR 150,000`) or disputed claims via LangGraph `interrupt()` persisted in SQLite until approved or rejected via API.
-- **Runtime Citation & Policy Guardrails:** Strips hallucinated `chunk_id` citations not in the retrieved set and locks deterministic payout/escalation flags against LLM overrides.
-- **FastAPI + Server-Sent Events (SSE):** Streams real-time graph node transitions (`start`, `node`, `interrupt`, `final`) alongside REST endpoints for thread inspection and underwriter sign-off.
+- **Structure-Aware Policy Ingestion + Live Updates:** Parses YAML frontmatter, Markdown headings, and PDFs (`pypdf`) into deterministic, citation-ready chunks (`POL-204::0001`). Supports live admin ingestion (`POST /v1/policies/ingest`) with SHA-256 deduplication across 4 seeded policies (`POL-204`, `POL-309`, `POL-401`, `POL-502`).
+- **Hybrid Retrieval + Persistent Vector Store:** Combines custom Lucene-style BM25 lexical search with L2-normalized cosine vector search cached in SQLite (`SqliteVectorStore`), fused via Reciprocal Rank Fusion (`k=60`) and second-stage reranking (`VERITAS_RERANKER=lexical|cross_encoder`).
+- **True MCP SDK v2 Tool Execution:** LangGraph's `mcp_tools_node` invokes `lookup_member_policy` and `calculate_policy_payout` through an official **MCP v2 `Client`** connected to `MCPServer`, isolating all financial math from LLMs.
+- **Cyclic LangGraph Workflow with Durable HITL:** Routes between Policy Q&A, Claim Adjudication, and Clarification; grades evidence with a bounded rewrite loop (`max_rewrites=2`) and abstention; pauses claims `> INR 150,000` via `interrupt()` persisted in SQLite until approved or rejected.
+- **Enterprise Security, Resilience & Auditability:** Role-based API key auth (`claimant`, `underwriter`, `admin`), prompt-injection blocking (`400`), Aadhaar/PAN/email/phone PII redaction, `X-Request-ID`, SQLite-persisted `Idempotency-Key` approvals, immutable SQLite audit ledger (`GET /v1/audit/{thread_id}`), and LLM retry + circuit-breaker failover.
+- **Observability & Underwriter UI:** Structured JSON logs, Prometheus `/metrics`, live SSE node streaming (`/v1/query/stream`), and a zero-build Underwriter Workbench at `/ui`.
 
-## Measured Evaluation Results (`evals/`)
+## Measured Evaluation & Load Benchmarks
 
-Evaluated against a **33-case golden dataset** (`evals/golden_dataset.jsonl`) spanning 13 policy Q&A queries, 4 paraphrase queries, 8 deterministic claim adjudications, and 8 out-of-scope unanswerable traps.
+### 1. 50-Case Golden Evaluation (`evals/golden_dataset.jsonl` across 4 Policies)
 
-### Retrieval Ablation (`LocalSentenceEmbedder: all-MiniLM-L6-v2`)
-
-| Retrieval Mode | Recall@1 | Recall@3 | Recall@5 | MRR |
-| :--- | :---: | :---: | :---: | :---: |
-| `bm25_only` | 0.8824 | 0.8824 | 0.8824 | 0.8824 |
-| `dense_only` | 0.8235 | **1.0000** | **1.0000** | 0.9020 |
-| **`hybrid_rrf`** | **0.8824** | 0.9412 | 0.9412 | **0.9118** |
-
-### End-to-End Agent Metrics (33 Golden Cases)
-
-| Metric | Local Semantic (`all-MiniLM-L6-v2`) | CI Baseline (`HashEmbedder`) |
+| Metric | CI Baseline (`HashEmbedder`) | Semantic Ablation (33-case `all-MiniLM-L6-v2`) |
 | :--- | :---: | :---: |
+| Hybrid RRF Recall@5 / MRR | `0.9600` / `0.9080` | `0.9412` / **`0.9118`** |
 | Citation Grounding Rate | **100.0%** (`1.0000`) | **100.0%** (`1.0000`) |
-| Abstention Accuracy (8/8 traps) | **100.0%** (`1.0000`) | **100.0%** (`1.0000`) |
-| False Abstention Rate | **0.0%** (`0.0000`) | **0.0%** (`0.0000`) |
-| Payout Exact-Match Rate (8/8 claims) | **100.0%** (`1.0000`) | **100.0%** (`1.0000`) |
+| Payout Exact-Match Rate | **100.0%** (`1.0000`) | **100.0%** (`1.0000`) |
 | HITL Escalation Accuracy | **100.0%** (`1.0000`) | **100.0%** (`1.0000`) |
-| Overall Pass Rate | **96.97%** (`32/33`) | **96.97%** (`32/33`) |
-| Latency (p50 / p95) | `6.38 ms / 108.43 ms` | `1.37 ms / 2.20 ms` |
+| Abstention Accuracy | **93.33%** (`14/15` traps) | **100.0%** (`8/8` traps) |
+| Overall Pass Rate | **96.00%** (`48/50`) | **96.97%** (`32/33`) |
 
-See [`ARCHITECTURE.md`](ARCHITECTURE.md) for the full state machine diagram, design tradeoffs, and root-cause analysis of the single paraphrase miss (`PARA-03`).
+### 2. Concurrent Load Test (`evals/load_test.py`)
+
+- **Workload:** 120 requests at concurrency 8 (`POST /v1/query` with RBAC auth + audit logging)
+- **Result:** **120/120 succeeded (0% error rate)** | **297.6 req/s** | **p50 `26.34 ms`** | **p95 `30.49 ms`** | **p99 `34.23 ms`**
+
+See [`ARCHITECTURE.md`](ARCHITECTURE.md) for the state machine diagram, design tradeoffs, and error analysis.
 
 ## Quickstart
 
@@ -49,59 +43,66 @@ source .venv/bin/activate
 pip install -e ".[semantic,dev]"
 ```
 
-### 2. Run Tests, Linting & Evaluation Gate
+### 2. Run Lint, Tests, 50-Case Eval Gate & Load Test
 
 ```bash
 ruff check src tests evals
 pytest -v
-python evals/run_eval.py --embedder local --llm rule --gate
+python evals/run_eval.py --embedder hash --llm rule --gate
+python evals/load_test.py --requests 120 --concurrency 8
 ```
 
-### 3. Run the FastAPI Server
+### 3. Run the FastAPI Server & Open Underwriter UI
 
 ```bash
 VERITAS_EMBEDDER=local uvicorn veritas.api.app:app --reload
+# Open http://127.0.0.1:8000/ui in your browser for the Underwriter Workbench
+# Scrape http://127.0.0.1:8000/metrics for Prometheus metrics
 ```
 
-*(Set `GEMINI_API_KEY` in `.env` to enable `GeminiAgentLLM` with `gemini-2.5-flash`; without a key, the API runs fully offline with `DeterministicRuleLLM`.)*
+Default demo RBAC keys (override via `VERITAS_API_KEYS_JSON` in production):
+- `clk_claimant_demo_key` (`claimant`) — `/v1/query`, `/v1/query/stream`
+- `uwk_underwriter_demo_key` (`underwriter`) — `/v1/threads/{id}`, `/v1/threads/{id}/approve`
+- `adk_admin_demo_key` (`admin`) — `/v1/audit/{id}`, `/v1/policies/ingest`
 
-### 4. Example API Flow (Including Human-in-the-Loop Pause & Resume)
+### 4. Working API Flow (With RBAC + Durable HITL)
 
 ```bash
 # 1. Policy Q&A with grounded citations
 curl -s -X POST http://127.0.0.1:8000/v1/query \
   -H "Content-Type: application/json" \
+  -H "X-API-Key: clk_claimant_demo_key" \
   -d '{"query": "What is the ICU room rent limit in POL-204?"}' | jq
 
 # 2. High-value claim (> INR 150,000) -> pauses at LangGraph interrupt()
 curl -s -X POST http://127.0.0.1:8000/v1/query \
   -H "Content-Type: application/json" \
+  -H "X-API-Key: clk_claimant_demo_key" \
   -d '{
     "thread_id": "claim-demo-1",
     "query": "Adjudicate hospitalization claim for MEM-1002 on 2026-06-01 for INR 250000"
   }' | jq
 
-# 3. Underwriter resumes the persisted checkpoint
+# 3. Underwriter resumes the persisted checkpoint (idempotent across restarts)
 curl -s -X POST http://127.0.0.1:8000/v1/threads/claim-demo-1/approve \
   -H "Content-Type: application/json" \
+  -H "X-API-Key: uwk_underwriter_demo_key" \
+  -H "Idempotency-Key: approve-demo-1" \
   -d '{
     "approved": true,
     "reviewer": "Senior Underwriter",
     "notes": "Hospital discharge summary verified."
   }' | jq
 
-# 4. Stream live graph node transitions over SSE
-curl -N -X POST http://127.0.0.1:8000/v1/query/stream \
-  -H "Content-Type: application/json" \
-  -d '{"query": "Lost suitcase compensation details?"}'
+# 4. Admin inspects the immutable audit trail
+curl -s http://127.0.0.1:8000/v1/audit/claim-demo-1 \
+  -H "X-API-Key: adk_admin_demo_key" | jq
 ```
 
-### 5. Run Standalone MCP v2 Server or Docker Compose
+### 5. Run Docker Compose (`veritas-api` + `prometheus`) or Standalone MCP Server
 
 ```bash
-# Run MCP server over stdio
-python -m veritas.tools.mcp_server
-
-# Or launch containerized FastAPI service
 docker compose up --build
+# Or run MCP v2 server over stdio:
+python -m veritas.tools.mcp_server
 ```
