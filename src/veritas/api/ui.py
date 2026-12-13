@@ -880,6 +880,20 @@ UNDERWRITER_WORKBENCH_HTML = r"""<!DOCTYPE html>
           target.meta.appendChild(pill);
         });
       }
+      if (fa && Array.isArray(fa.critic_findings)) {
+        fa.critic_findings.forEach((f) => {
+          const pill = document.createElement("span");
+          pill.className = "cite-pill";
+          pill.style.borderColor =
+            f.severity === "BLOCKER"
+              ? "#ef4444"
+              : f.severity === "WARNING"
+                ? "#f59e0b"
+                : "#38bdf8";
+          pill.textContent = `[${f.severity}] ${f.rule_code}`;
+          target.meta.appendChild(pill);
+        });
+      }
       if (payload.latency_ms !== undefined) {
         const lat = document.createElement("span");
         lat.textContent = `${payload.latency_ms} ms`;
@@ -1104,6 +1118,7 @@ UNDERWRITER_WORKBENCH_HTML = r"""<!DOCTYPE html>
         final_answer: {
           answer: data.markdown_table,
           citations: data.cited_sections || [],
+          critic_findings: data.critic_findings || [],
           abstained: false,
           requires_human_approval: data.deduction_ledger.requires_human_approval,
           escalation_reasons: data.deduction_ledger.escalation_reasons || [],

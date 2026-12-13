@@ -26,10 +26,11 @@ from fastapi import (
 from fastapi.responses import HTMLResponse, PlainTextResponse, StreamingResponse
 from langgraph.types import Command
 
+from veritas.agent.critic import run_exclusion_critic
 from veritas.agent.graph import build_policy_agent_graph, create_sqlite_checkpointer
 from veritas.agent.llm import AgentLLM, DeterministicRuleLLM, GeminiAgentLLM
 from veritas.agent.resilience import ResilientAgentLLM
-from veritas.agent.state import Citation
+from veritas.agent.state import Citation, CriticFinding, RouteDecision
 from veritas.api.schemas import (
     ApprovalRequest,
     AuditTrailResponse,
@@ -98,6 +99,7 @@ def _build_decision_memo_markdown(
     decision_summary: str,
     payout: PayoutBreakdown | None,
     citations: list[Citation],
+    critic_findings: list[CriticFinding],
     review_status: str,
     reviewer: str | None,
     reviewer_notes: str | None,
@@ -153,20 +155,28 @@ def _build_decision_memo_markdown(
     else:
         lines.append("_No policy citations recorded._")
 
+    lines.extend(["", "## 4. Critic Findings (Coverage vs. Exclusion & Anomaly Check)", ""])
+    if critic_findings:
+        for f in critic_findings:
+            cite = f" (`{f.chunk_id}`)" if f.chunk_id else ""
+            lines.append(f"- **[{f.severity}] `{f.rule_code}`:** {f.explanation}{cite}")
+    else:
+        lines.append("_No exclusion or anomaly findings flagged._")
+
     esc_text = ", ".join(escalation_reasons) if escalation_reasons else "None"
     latest_type = latest_event.event_type if latest_event else "N/A"
     latest_ts = latest_event.recorded_at if latest_event else "N/A"
     lines.extend(
         [
             "",
-            "## 4. HITL Reviewer Approval Metadata",
+            "## 5. HITL Reviewer Approval Metadata",
             "",
             f"- **Human Review Status:** `{review_status}`",
             f"- **Reviewer:** `{reviewer or 'N/A'}`",
             f"- **Reviewer Notes:** {reviewer_notes or 'N/A'}",
             f"- **Escalation Reasons:** {esc_text}",
             "",
-            "## 5. Cryptographic Audit Stamp (HMAC-SHA256)",
+            "## 6. Cryptographic Audit Stamp (HMAC-SHA256)",
             "",
             f"- **Audit Chain Integrity:** `{'VALID' if audit_chain_valid else 'INVALID'}`",
             f"- **Total Thread Events:** `{len(events)}`",
@@ -387,6 +397,7 @@ def create_app(
         }
 
     @api.get("/health", response_model=HealthResponse)
+    @api.get("/healthz", response_model=HealthResponse)
     def health() -> HealthResponse:
         return HealthResponse(
             status="ok",
@@ -875,21 +886,69 @@ def create_app(
         payout = calculate_claim_payout(member, calc_req)
 
         clause_results = retriever.search(
-            query=f"{member.policy_code} room rent deductible copay waiting period",
-            top_k=3,
+            query=f"{member.policy_code} room rent deductible copay waiting period exclusion",
+            top_k=5,
             doc_id=member.policy_code,
         )
+        retrieved_chunks = [r.chunk for r in clause_results]
         cited_sections = [
             Citation(
                 chunk_id=r.chunk.chunk_id,
                 doc_id=r.chunk.doc_id,
                 section_path=r.chunk.section_path,
             )
-            for r in clause_results
+            for r in clause_results[:3]
         ]
+        synthetic_route = RouteDecision(
+            intent="claim_adjudication",
+            policy_code=member.policy_code,
+            member_id=member.member_id,
+            claim_date=parsed.claim_date.isoformat(),
+            claim_type=parsed.claim_type,
+            claimed_amount_inr=parsed.total_billed_inr,
+            room_days=parsed.room_days,
+            daily_room_rate_inr=parsed.daily_room_rate_inr,
+            is_icu=parsed.is_icu,
+            is_emergency_accident=parsed.is_emergency_accident,
+            is_pre_existing_related=parsed.is_pre_existing_related,
+            is_disputed_ped=parsed.is_disputed_ped,
+            is_named_procedure=parsed.is_named_procedure,
+            is_excluded_procedure=parsed.is_excluded_procedure,
+            delay_hours=parsed.delay_hours,
+        )
+        critic_findings = run_exclusion_critic(
+            route=synthetic_route,
+            member=member,
+            payout=payout,
+            chunks=retrieved_chunks,
+            query=parsed.raw_text,
+            line_items=parsed.line_items,
+        )
+        if any(f.severity == "BLOCKER" for f in critic_findings):
+            blocker_reasons = [
+                f"[{f.rule_code}] {f.explanation}"
+                for f in critic_findings
+                if f.severity == "BLOCKER"
+            ]
+            merged_reasons = list(payout.escalation_reasons)
+            for br in blocker_reasons:
+                if br not in merged_reasons:
+                    merged_reasons.append(br)
+            payout = payout.model_copy(
+                update={"requires_human_approval": True, "escalation_reasons": merged_reasons}
+            )
+
         markdown_table = format_deduction_ledger_markdown(
             parsed_with_member, payout, cited_sections
         )
+        if critic_findings:
+            critic_md = "\n".join(
+                f"- **[{f.severity}] `{f.rule_code}`:** {f.explanation}"
+                + (f" (`{f.chunk_id}`)" if f.chunk_id else "")
+                for f in critic_findings
+            )
+            markdown_table = f"{markdown_table}\n\n**Critic Findings:**\n{critic_md}"
+
         claim_status: Literal["COMPLETED", "PENDING_APPROVAL"] = (
             "PENDING_APPROVAL" if payout.requires_human_approval else "COMPLETED"
         )
@@ -918,6 +977,7 @@ def create_app(
                 "source_filename": file.filename or "claim.pdf",
                 "payout_breakdown": payout.model_dump(mode="json"),
                 "citations": [c.model_dump(mode="json") for c in cited_sections],
+                "critic_findings": [f.model_dump(mode="json") for f in critic_findings],
                 "approved_payout_inr": payout.approved_payout_inr,
                 "requires_human_approval": payout.requires_human_approval,
                 "markdown_table": markdown_table,
@@ -932,6 +992,7 @@ def create_app(
             parsed_bill=parsed_with_member,
             deduction_ledger=payout,
             cited_sections=cited_sections,
+            critic_findings=critic_findings,
             markdown_table=markdown_table,
             latency_ms=latency_ms,
         )
@@ -966,6 +1027,7 @@ def create_app(
             thread_status = "PENDING_APPROVAL" if snapshot.next else "COMPLETED"
             decision_summary = final_answer.answer
             citations = list(final_answer.citations)
+            critic_findings = list(final_answer.critic_findings)
             review_status = final_answer.human_review_status
             reviewer = final_answer.reviewer
             reviewer_notes = final_answer.reviewer_notes
@@ -976,6 +1038,10 @@ def create_app(
             decision_summary = str(pdf_event.payload.get("markdown_table", ""))
             citations = [
                 Citation.model_validate(c) for c in pdf_event.payload.get("citations", [])
+            ]
+            critic_findings = [
+                CriticFinding.model_validate(f)
+                for f in pdf_event.payload.get("critic_findings", [])
             ]
             review_status = (
                 "PENDING" if pdf_event.payload.get("requires_human_approval") else "NOT_REQUIRED"
@@ -988,6 +1054,7 @@ def create_app(
             thread_status = "COMPLETED"
             decision_summary = ""
             citations = []
+            critic_findings = []
             review_status = "NOT_REQUIRED"
             reviewer = None
             reviewer_notes = None
@@ -1000,6 +1067,7 @@ def create_app(
             decision_summary=decision_summary,
             payout=payout,
             citations=citations,
+            critic_findings=critic_findings,
             review_status=review_status,
             reviewer=reviewer,
             reviewer_notes=reviewer_notes,

@@ -40,6 +40,13 @@ class Citation(BaseModel):
     section_path: str
 
 
+class CriticFinding(BaseModel):
+    severity: Literal["INFO", "WARNING", "BLOCKER"]
+    rule_code: str
+    explanation: str
+    chunk_id: str | None = None
+
+
 class FinalAnswer(BaseModel):
     answer: str
     citations: list[Citation] = Field(default_factory=list)
@@ -52,6 +59,7 @@ class FinalAnswer(BaseModel):
     )
     reviewer: str | None = None
     reviewer_notes: str | None = None
+    critic_findings: list[CriticFinding] = Field(default_factory=list)
 
 
 class AgentState(TypedDict, total=False):
@@ -67,5 +75,6 @@ class AgentState(TypedDict, total=False):
     max_rewrites: int
     member_policy: MemberPolicyRecord | None
     payout_breakdown: PayoutBreakdown | None
+    critic_findings: list[CriticFinding]
     final_answer: FinalAnswer | None
     trace: list[str]

@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import io
+import os
 import re
 from pathlib import Path
+from typing import Any
 
 from veritas.ingestion.models import DocumentMetadata, PolicyChunk
 
@@ -35,8 +37,83 @@ def parse_frontmatter(raw_content: str, source_path: str) -> tuple[DocumentMetad
     return DocumentMetadata(**meta_dict), body
 
 
-def extract_pdf_bytes(pdf_bytes: bytes) -> str:
-    """Extract page-tagged text from raw PDF bytes using pypdf."""
+_DEFAULT_POLICY_VISION_PROMPT = (
+    "Extract all text, headings, section numbers, tables, and coverage/exclusion rules from "
+    "these scanned insurance policy pages as clean Markdown."
+)
+
+
+def render_pdf_pages_to_png(pdf_bytes: bytes, max_pages: int = 5) -> list[bytes]:
+    """Render PDF pages to PNG bytes using pypdfium2 or pdf2image if available."""
+    try:
+        import pypdfium2 as pdfium  # type: ignore[import-not-found]
+
+        doc = pdfium.PdfDocument(pdf_bytes)
+        pngs: list[bytes] = []
+        for idx in range(min(len(doc), max_pages)):
+            page = doc[idx]
+            bitmap = page.render(scale=2.0)
+            pil_img = bitmap.to_pil()
+            buf = io.BytesIO()
+            pil_img.save(buf, format="PNG")
+            pngs.append(buf.getvalue())
+        if pngs:
+            return pngs
+    except ImportError:
+        pass
+
+    try:
+        from pdf2image import convert_from_bytes  # type: ignore[import-not-found]
+
+        images = convert_from_bytes(pdf_bytes, first_page=1, last_page=max_pages)
+        pngs = []
+        for img in images:
+            buf = io.BytesIO()
+            img.save(buf, format="PNG")
+            pngs.append(buf.getvalue())
+        if pngs:
+            return pngs
+    except ImportError:
+        pass
+
+    try:
+        from pypdf import PdfReader
+
+        reader = PdfReader(io.BytesIO(pdf_bytes))
+        embedded: list[bytes] = []
+        for page in reader.pages[:max_pages]:
+            for img in getattr(page, "images", []):
+                if getattr(img, "data", None):
+                    embedded.append(bytes(img.data))
+        return embedded
+    except Exception:
+        return []
+
+
+def extract_text_via_gemini_vision(
+    page_images: list[bytes],
+    prompt: str = _DEFAULT_POLICY_VISION_PROMPT,
+    api_key: str | None = None,
+    model: str = "gemini-2.5-flash",
+) -> str:
+    """Extract structured text from rendered PDF page images using Gemini multimodal vision."""
+    from google import genai
+    from google.genai import types
+
+    resolved_key = api_key or os.environ.get("GEMINI_API_KEY", "").strip()
+    if not resolved_key:
+        raise ValueError("GEMINI_API_KEY must be set for multimodal vision extraction.")
+
+    client = genai.Client(api_key=resolved_key)
+    parts: list[Any] = [prompt]
+    for img_bytes in page_images:
+        parts.append(types.Part.from_bytes(data=img_bytes, mime_type="image/png"))
+    response = client.models.generate_content(model=model, contents=parts)
+    return (getattr(response, "text", None) or "").strip()
+
+
+def extract_pdf_bytes(pdf_bytes: bytes, *, vision_prompt: str | None = None) -> str:
+    """Extract page-tagged text from raw PDF bytes, with multimodal vision fallback."""
     from pypdf import PdfReader
     from pypdf.errors import PdfReadError
 
@@ -49,13 +126,35 @@ def extract_pdf_bytes(pdf_bytes: bytes) -> str:
         raise ValueError(f"Invalid or corrupted PDF file: {exc}") from exc
 
     pages: list[str] = []
+    total_chars = 0
     for idx, page in enumerate(reader.pages, start=1):
         extracted = (page.extract_text() or "").strip()
         if extracted:
+            total_chars += len(extracted)
             pages.append(f"## Page {idx}\n{extracted}")
 
-    if not pages:
-        raise ValueError("No extractable text found in uploaded PDF.")
+    if total_chars < 20:
+        api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+        if not api_key:
+            raise ValueError(
+                "Uploaded PDF contains no extractable text (< 20 chars; likely scanned/"
+                "image-only). Configure GEMINI_API_KEY to enable multimodal vision extraction."
+            )
+        page_images = render_pdf_pages_to_png(pdf_bytes)
+        if not page_images:
+            raise ValueError(
+                "Uploaded PDF appears scanned/image-only, but no PDF-to-image renderer "
+                "(pypdfium2/pdf2image) or embedded page image is available."
+            )
+        vision_text = extract_text_via_gemini_vision(
+            page_images,
+            prompt=vision_prompt or _DEFAULT_POLICY_VISION_PROMPT,
+            api_key=api_key,
+        )
+        if not vision_text:
+            raise ValueError("Multimodal vision extraction returned empty text.")
+        return _structure_pdf_headings(vision_text)
+
     return _structure_pdf_headings("\n\n".join(pages))
 
 

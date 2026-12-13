@@ -1,27 +1,40 @@
-FROM python:3.12-slim
+# Stage 1: Builder
+FROM python:3.12-slim AS builder
+
+WORKDIR /build
+
+RUN python -m venv /opt/venv
+ENV PATH="/opt/venv/bin:$PATH"
+
+COPY pyproject.toml README.md ./
+COPY src ./src
+
+RUN pip install --no-cache-dir --upgrade pip \
+    && pip install --no-cache-dir .
+
+# Stage 2: Runtime
+FROM python:3.12-slim AS runtime
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    VERITAS_EMBEDDER=hash \
-    VERITAS_LLM=auto
+    PATH="/opt/venv/bin:$PATH"
+
+RUN groupadd --system veritas \
+    && useradd --system --gid veritas --create-home veritas
 
 WORKDIR /app
 
-COPY pyproject.toml ./
+COPY --from=builder /opt/venv /opt/venv
 COPY src ./src
 COPY data ./data
-COPY evals ./evals
 
-RUN pip install --no-cache-dir --upgrade pip \
-    && pip install --no-cache-dir . \
-    && useradd --create-home --shell /bin/bash appuser \
-    && chown -R appuser:appuser /app
+RUN mkdir -p /app/data && chown -R veritas:veritas /app
 
-USER appuser
+USER veritas
 
 EXPOSE 8000
 
-HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-  CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+    CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz')" || exit 1
 
 CMD ["uvicorn", "veritas.api.app:app", "--host", "0.0.0.0", "--port", "8000"]

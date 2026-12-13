@@ -18,7 +18,7 @@ _LABELED_DATE_RE = re.compile(
 )
 _DATE_RE = re.compile(r"\b(\d{4}-\d{2}-\d{2})\b")
 _TOTAL_RE = re.compile(
-    r"(?:Total\s*(?:Billed|Claimed|Amount|Invoice|Charges)|Grand\s*Total|Bill\s*Total)"
+    r"(?:Total\s*(?:Billed|Claimed|Invoice|Charges)?\s*(?:Amount)?|Grand\s*Total|Bill\s*Total)"
     r"\s*[:\-]?\s*(?:INR|Rs\.?|₹)?\s*([0-9][0-9,]*(?:\.\d+)?)",
     re.IGNORECASE,
 )
@@ -232,9 +232,23 @@ def parse_claim_bill_text(raw_text: str) -> ParsedClaimBill:
     )
 
 
+_CLAIM_BILL_VISION_PROMPT = (
+    "Extract all fields and itemized charges from this scanned hospital invoice or claim bill "
+    "as plain text lines using this format:\n"
+    "Member ID: <MEM-XXXX if present>\n"
+    "Policy Code: <POL-XXX if present>\n"
+    "Admission Date: <YYYY-MM-DD>\n"
+    "Room Category: <Standard|ICU>\n"
+    "Room Days: <integer>\n"
+    "Room Rate/Day: INR <amount>\n"
+    "<Item description>: INR <amount>\n"
+    "Total Billed Amount: INR <amount>"
+)
+
+
 def parse_claim_bill_pdf_bytes(pdf_bytes: bytes) -> ParsedClaimBill:
-    """Extract text from a claim-bill PDF and parse structured fields + line items."""
-    extracted_text = extract_pdf_bytes(pdf_bytes)
+    """Extract text from a claim-bill PDF (with vision fallback) and parse line items."""
+    extracted_text = extract_pdf_bytes(pdf_bytes, vision_prompt=_CLAIM_BILL_VISION_PROMPT)
     return parse_claim_bill_text(extracted_text)
 
 

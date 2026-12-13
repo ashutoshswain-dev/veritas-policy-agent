@@ -1,28 +1,31 @@
 services:
   veritas-api:
-    build: .
+    build:
+      context: .
+      dockerfile: Dockerfile
     container_name: veritas-policy-agent
     ports:
       - "8000:8000"
     environment:
-      - VERITAS_EMBEDDER=${VERITAS_EMBEDDER:-hash}
-      - VERITAS_RERANKER=${VERITAS_RERANKER:-lexical}
-      - VERITAS_LLM=${VERITAS_LLM:-auto}
-      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      VERITAS_EMBEDDER: ${VERITAS_EMBEDDER:-hash}
+      VERITAS_LLM: ${VERITAS_LLM:-auto}
+      VERITAS_AUDIT_HMAC_SECRET: ${VERITAS_AUDIT_HMAC_SECRET:-}
     volumes:
+      - veritas_state_db:/app/data/veritas_state.db
+      - veritas_vectors_db:/app/data/veritas_vectors.db
+      - veritas_audit_db:/app/data/veritas_audit.db
       - veritas_data:/app/data
     restart: unless-stopped
-
-  prometheus:
-    image: prom/prometheus:latest
-    container_name: veritas-prometheus
-    ports:
-      - "9090:9090"
-    volumes:
-      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
-    depends_on:
-      - veritas-api
-    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
 
 volumes:
   veritas_data:
+  veritas_state_db:
+  veritas_vectors_db:
+  veritas_audit_db:

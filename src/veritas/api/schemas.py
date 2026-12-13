@@ -4,7 +4,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from veritas.agent.state import Citation, FinalAnswer
+from veritas.agent.state import Citation, CriticFinding, FinalAnswer
 from veritas.ingestion.claim_parser import ParsedClaimBill
 from veritas.ingestion.registry import IngestResult
 from veritas.observability.audit import AuditEvent
@@ -85,5 +85,6 @@ class ClaimPdfAdjudicationResponse(BaseModel):
     parsed_bill: ParsedClaimBill
     deduction_ledger: PayoutBreakdown
     cited_sections: list[Citation] = Field(default_factory=list)
+    critic_findings: list[CriticFinding] = Field(default_factory=list)
     markdown_table: str
     latency_ms: float

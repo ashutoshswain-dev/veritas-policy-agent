@@ -11,8 +11,9 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
 
+from veritas.agent.critic import run_exclusion_critic
 from veritas.agent.llm import AgentLLM
-from veritas.agent.state import AgentState, FinalAnswer
+from veritas.agent.state import AgentState, CriticFinding, FinalAnswer
 from veritas.retrieval.hybrid import HybridRetriever
 from veritas.tools.calculator import calculate_claim_payout
 from veritas.tools.db import PolicyDatabase
@@ -23,6 +24,7 @@ from veritas.tools.models import PayoutCalculationRequest
 _ALLOWED_MSGPACK_MODULES = [
     ("veritas.agent.state", "RouteDecision"),
     ("veritas.agent.state", "Citation"),
+    ("veritas.agent.state", "CriticFinding"),
     ("veritas.agent.state", "FinalAnswer"),
     ("veritas.ingestion.models", "PolicyChunk"),
     ("veritas.tools.models", "MemberPolicyRecord"),
@@ -220,9 +222,24 @@ def build_policy_agent_graph(
             "trace": trace,
         }
 
+    def exclusion_critic_node(state: AgentState) -> dict[str, Any]:
+        findings = run_exclusion_critic(
+            route=state.get("route"),
+            member=state.get("member_policy"),
+            payout=state.get("payout_breakdown"),
+            chunks=state.get("retrieved_chunks", []),
+            query=state.get("query", ""),
+        )
+        trace = list(state.get("trace", [])) + ["exclusion_critic"]
+        return {
+            "critic_findings": findings,
+            "trace": trace,
+        }
+
     def synthesize_node(state: AgentState) -> dict[str, Any]:
         chunks = state.get("retrieved_chunks", [])
         payout = state.get("payout_breakdown")
+        critic_findings: list[CriticFinding] = list(state.get("critic_findings", []))
         draft = llm.synthesize_answer(
             query=state["query"],
             chunks=chunks,
@@ -244,17 +261,36 @@ def build_policy_agent_graph(
                     if reason not in escalation_reasons:
                         escalation_reasons.append(reason)
 
+        is_eligible_or_uncalculated = payout is None or payout.eligible
+        for finding in critic_findings:
+            if finding.severity == "BLOCKER" and is_eligible_or_uncalculated:
+                requires_hitl = True
+                msg = f"[{finding.rule_code}] {finding.explanation}"
+                if msg not in escalation_reasons:
+                    escalation_reasons.append(msg)
+
+        answer_text = draft.answer
+        if critic_findings:
+            critic_lines = [
+                f"- **[{f.severity}] `{f.rule_code}`:** {f.explanation}"
+                + (f" (`{f.chunk_id}`)" if f.chunk_id else "")
+                for f in critic_findings
+            ]
+            answer_text = f"{answer_text}\n\n**Critic Findings:**\n" + "\n".join(critic_lines)
+
         review_status: Literal["NOT_REQUIRED", "PENDING"] = (
             "PENDING" if requires_hitl else "NOT_REQUIRED"
         )
 
         verified = draft.model_copy(
             update={
+                "answer": answer_text,
                 "citations": verified_citations,
                 "requires_human_approval": requires_hitl,
                 "escalation_reasons": escalation_reasons,
                 "approved_payout_inr": approved_payout,
                 "human_review_status": review_status,
+                "critic_findings": critic_findings,
             }
         )
         messages = list(state.get("messages", [])) + [
@@ -312,12 +348,16 @@ def build_policy_agent_graph(
         return "retrieve"
 
     def route_after_grade(state: AgentState) -> str:
+        route = state.get("route")
+        is_claim = state.get("payout_breakdown") is not None or (
+            route is not None and route.intent == "claim_adjudication"
+        )
         if state.get("evidence_relevant"):
-            return "synthesize"
+            return "exclusion_critic" if is_claim else "synthesize"
         if state.get("rewrite_count", 0) < state.get("max_rewrites", max_rewrites):
             return "rewrite_query"
-        if state.get("payout_breakdown") is not None:
-            return "synthesize"
+        if is_claim:
+            return "exclusion_critic"
         return "abstain"
 
     def route_after_synthesize(state: AgentState) -> str:
@@ -334,6 +374,7 @@ def build_policy_agent_graph(
     builder.add_node("grade_evidence", grade_evidence_node)
     builder.add_node("rewrite_query", rewrite_query_node)
     builder.add_node("abstain", abstain_node)
+    builder.add_node("exclusion_critic", exclusion_critic_node)
     builder.add_node("synthesize", synthesize_node)
     builder.add_node("human_review", human_review_node)
 
@@ -354,12 +395,14 @@ def build_policy_agent_graph(
         "grade_evidence",
         route_after_grade,
         {
+            "exclusion_critic": "exclusion_critic",
             "synthesize": "synthesize",
             "rewrite_query": "rewrite_query",
             "abstain": "abstain",
         },
     )
     builder.add_edge("rewrite_query", "retrieve")
+    builder.add_edge("exclusion_critic", "synthesize")
     builder.add_conditional_edges(
         "synthesize",
         route_after_synthesize,
