@@ -37,7 +37,11 @@ from veritas.retrieval.embedder import (
     LocalSentenceEmbedder,
 )
 from veritas.retrieval.hybrid import HybridRetriever
-from veritas.retrieval.reranker import CrossEncoderReranker, LexicalOverlapReranker, Reranker
+from veritas.retrieval.reranker import (
+    CrossEncoderReranker,
+    LexicalOverlapReranker,
+    Reranker,
+)
 from veritas.retrieval.vector_store import SqliteVectorStore
 from veritas.security.auth import Principal, authenticate_api_key, require_role
 from veritas.security.guardrails import (
