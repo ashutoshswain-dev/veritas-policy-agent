@@ -9,16 +9,16 @@ UNDERWRITER_WORKBENCH_HTML = r"""<!DOCTYPE html>
   <style>
     :root {
       --bg: #0b1120;
+      --sidebar: #090e1a;
       --panel: #111827;
       --card: #1e293b;
-      --border: #334155;
+      --border: #263244;
       --text: #f8fafc;
       --muted: #94a3b8;
       --accent: #38bdf8;
       --accent-dark: #082f49;
       --green: #22c55e;
       --red: #ef4444;
-      --amber: #f59e0b;
     }
     * { box-sizing: border-box; }
     body {
@@ -28,7 +28,79 @@ UNDERWRITER_WORKBENCH_HTML = r"""<!DOCTYPE html>
       color: var(--text);
       height: 100vh;
       display: flex;
+      overflow: hidden;
+    }
+    aside {
+      width: 260px;
+      background: var(--sidebar);
+      border-right: 1px solid var(--border);
+      display: flex;
       flex-direction: column;
+      padding: 14px;
+      gap: 12px;
+    }
+    .new-btn {
+      width: 100%;
+      background: var(--card);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      font-weight: 600;
+      font-size: 13.5px;
+      cursor: pointer;
+      text-align: left;
+    }
+    .new-btn:hover { border-color: var(--accent); }
+    .side-label {
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+      padding: 0 4px;
+    }
+    .thread-list {
+      flex: 1;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .thread-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 8px 10px;
+      border-radius: 8px;
+      font-size: 13px;
+      color: var(--muted);
+      cursor: pointer;
+    }
+    .thread-item:hover, .thread-item.active {
+      background: var(--card);
+      color: var(--text);
+    }
+    .thread-title {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      flex: 1;
+    }
+    .del-thread {
+      background: transparent;
+      border: 0;
+      color: var(--muted);
+      cursor: pointer;
+      font-size: 14px;
+      padding: 0 4px;
+    }
+    .del-thread:hover { color: var(--red); }
+    .workspace {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
     }
     header {
       background: var(--panel);
@@ -45,7 +117,7 @@ UNDERWRITER_WORKBENCH_HTML = r"""<!DOCTYPE html>
       align-items: center;
       gap: 10px;
       font-weight: 700;
-      font-size: 16px;
+      font-size: 15.5px;
     }
     .badge {
       font-size: 11px;
@@ -59,75 +131,66 @@ UNDERWRITER_WORKBENCH_HTML = r"""<!DOCTYPE html>
       display: flex;
       align-items: center;
       gap: 8px;
-      flex-wrap: wrap;
     }
-    select, input {
+    select, .btn-pill {
       background: var(--bg);
       color: var(--text);
       border: 1px solid var(--border);
       border-radius: 8px;
       padding: 6px 10px;
-      font-size: 13px;
-    }
-    .btn-ghost {
-      background: transparent;
-      color: var(--muted);
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 6px 10px;
-      font-size: 12px;
+      font-size: 12.5px;
       cursor: pointer;
     }
-    .btn-ghost:hover { color: var(--text); border-color: var(--accent); }
+    .btn-pill:hover { border-color: var(--accent); }
     main {
       flex: 1;
       overflow-y: auto;
-      padding: 20px 16px;
+      padding: 24px 16px;
     }
     .chat-wrap {
       max-width: 820px;
       margin: 0 auto;
       display: flex;
       flex-direction: column;
-      gap: 16px;
+      gap: 18px;
     }
-    .empty-state {
+    .welcome {
       text-align: center;
-      padding: 40px 16px;
-      color: var(--muted);
+      padding: 24px 8px;
     }
-    .empty-state h3 { color: var(--text); margin-bottom: 6px; }
-    .chips {
-      display: flex;
-      justify-content: center;
-      flex-wrap: wrap;
-      gap: 8px;
-      margin-top: 16px;
+    .welcome h2 { margin: 0 0 6px; font-size: 20px; }
+    .welcome p { margin: 0 0 18px; color: var(--muted); font-size: 14px; }
+    .grid-prompts {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 10px;
+      text-align: left;
     }
-    .chip {
+    .prompt-card {
       background: var(--card);
       border: 1px solid var(--border);
-      color: var(--text);
-      border-radius: 999px;
-      padding: 7px 14px;
-      font-size: 13px;
+      border-radius: 10px;
+      padding: 11px 13px;
       cursor: pointer;
+      color: var(--text);
     }
-    .chip:hover { border-color: var(--accent); }
+    .prompt-card:hover { border-color: var(--accent); }
+    .prompt-cat {
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--accent);
+      margin-bottom: 4px;
+      text-transform: uppercase;
+    }
+    .prompt-text { font-size: 13px; line-height: 1.4; color: #e2e8f0; }
     .msg {
       display: flex;
       flex-direction: column;
       max-width: 86%;
       gap: 6px;
     }
-    .msg.user {
-      align-self: flex-end;
-      align-items: flex-end;
-    }
-    .msg.assistant {
-      align-self: flex-start;
-      align-items: flex-start;
-    }
+    .msg.user { align-self: flex-end; align-items: flex-end; }
+    .msg.assistant { align-self: flex-start; align-items: flex-start; }
     .bubble {
       padding: 12px 16px;
       border-radius: 14px;
@@ -174,18 +237,9 @@ UNDERWRITER_WORKBENCH_HTML = r"""<!DOCTYPE html>
       flex-direction: column;
       gap: 8px;
     }
-    .hitl-title {
-      font-size: 13px;
-      font-weight: 600;
-      color: #fbbf24;
-    }
-    .hitl-actions {
-      display: flex;
-      gap: 8px;
-    }
-    .btn-approve {
-      background: var(--green);
-      color: #052e16;
+    .hitl-title { font-size: 13px; font-weight: 600; color: #fbbf24; }
+    .hitl-actions { display: flex; gap: 8px; }
+    .btn-approve, .btn-reject {
       border: 0;
       border-radius: 7px;
       padding: 6px 14px;
@@ -193,16 +247,8 @@ UNDERWRITER_WORKBENCH_HTML = r"""<!DOCTYPE html>
       font-size: 13px;
       cursor: pointer;
     }
-    .btn-reject {
-      background: var(--red);
-      color: #fff;
-      border: 0;
-      border-radius: 7px;
-      padding: 6px 14px;
-      font-weight: 700;
-      font-size: 13px;
-      cursor: pointer;
-    }
+    .btn-approve { background: var(--green); color: #052e16; }
+    .btn-reject { background: var(--red); color: #fff; }
     .status-pill {
       font-size: 12px;
       font-weight: 600;
@@ -234,7 +280,7 @@ UNDERWRITER_WORKBENCH_HTML = r"""<!DOCTYPE html>
       font-size: 14px;
       resize: none;
       min-height: 44px;
-      max-height: 140px;
+      max-height: 150px;
     }
     textarea:focus { outline: none; border-color: var(--accent); }
     .btn-send {
@@ -261,97 +307,198 @@ UNDERWRITER_WORKBENCH_HTML = r"""<!DOCTYPE html>
       border-radius: 8px;
       padding: 10px;
       overflow-x: auto;
-      max-height: 220px;
+      max-height: 200px;
       color: #cbd5e1;
     }
+    @media (max-width: 720px) { aside { display: none; } }
   </style>
 </head>
 <body>
-  <header>
-    <div class="brand">
-      <span>Veritas Underwriter Workbench</span>
-      <span class="badge">v0.5.0</span>
-    </div>
-    <div class="controls">
-      <select id="roleKey" title="Active Role">
-        <option value="clk_claimant_demo_key">Claimant</option>
-        <option value="uwk_underwriter_demo_key">Underwriter</option>
-        <option value="adk_admin_demo_key">Admin</option>
-      </select>
-      <input id="threadId" placeholder="New thread (auto)" style="width: 170px;" />
-      <button class="btn-ghost" onclick="newChat()">+ New Chat</button>
-    </div>
-  </header>
+  <aside>
+    <button class="new-btn" onclick="startNewThread()">+ New Chat</button>
+    <div class="side-label">Recent Conversations</div>
+    <div class="thread-list" id="threadList"></div>
+  </aside>
 
-  <main id="scrollArea">
-    <div class="chat-wrap" id="chatWrap">
-      <div class="empty-state" id="emptyState">
-        <h3>Ask about any policy or adjudicate a claim</h3>
-        <p>
-          Answers are grounded in indexed policy clauses and verified by MCP tools.
-        </p>
-        <div class="chips">
-          <button class="chip" onclick="usePrompt('What is the ICU room rent limit in POL-204?')">
-            ICU room rent limit (POL-204)
-          </button>
-          <button class="chip" onclick="usePrompt('Does POL-309 cover trip delays over 6 hours?')">
-            Trip delay coverage (POL-309)
-          </button>
-          <button
-            class="chip"
-            data-prompt="Adjudicate hospitalization claim for MEM-1002 on 2026-06-01 for INR 250000"
-            onclick="usePrompt(this.dataset.prompt)"
-          >
-            Adjudicate INR 250,000 claim (HITL)
-          </button>
-        </div>
+  <div class="workspace">
+    <header>
+      <div class="brand">
+        <span>Veritas Underwriter Workbench</span>
+        <span class="badge">v0.5.0</span>
       </div>
-    </div>
-  </main>
+      <div class="controls">
+        <select id="roleKey" title="Active Role">
+          <option value="clk_claimant_demo_key">Role: Claimant</option>
+          <option value="uwk_underwriter_demo_key">Role: Underwriter</option>
+          <option value="adk_admin_demo_key">Role: Admin</option>
+        </select>
+        <button class="btn-pill" onclick="togglePromptLibrary()">Prompt Library</button>
+      </div>
+    </header>
 
-  <footer>
-    <div class="composer">
-      <textarea
-        id="queryInput"
-        rows="1"
-        placeholder="Ask a policy question or submit a claim..."
-        onkeydown="handleKey(event)"
-      ></textarea>
-      <button class="btn-send" id="sendBtn" onclick="sendMessage()">Send</button>
-    </div>
-    <details class="debug-drawer">
-      <summary>Inspect raw JSON trace</summary>
-      <pre id="rawJson">No requests yet.</pre>
-    </details>
-  </footer>
+    <main id="scrollArea">
+      <div class="chat-wrap" id="chatWrap"></div>
+    </main>
+
+    <footer>
+      <div class="composer">
+        <textarea
+          id="queryInput"
+          rows="1"
+          placeholder="Ask any question or follow-up across POL-204, POL-309, POL-401, POL-502..."
+          onkeydown="handleKey(event)"
+        ></textarea>
+        <button class="btn-send" id="sendBtn" onclick="sendMessage()">Send</button>
+      </div>
+      <details class="debug-drawer">
+        <summary>Inspect raw JSON trace</summary>
+        <pre id="rawJson">No requests yet.</pre>
+      </details>
+    </footer>
+  </div>
 
   <script>
     const UW_KEY = "uwk_underwriter_demo_key";
+    const STORAGE_KEY = "veritas_chat_threads_v1";
+    const SAMPLE_PROMPTS = [
+      {
+        cat: "Health · POL-204",
+        text: "What is the ICU room rent limit in POL-204?",
+      },
+      {
+        cat: "Health · POL-204",
+        text: "What is the waiting period for pre-existing diseases in POL-204?",
+      },
+      {
+        cat: "Travel · POL-309",
+        text: "Does POL-309 cover trip delays over 6 hours due to severe weather?",
+      },
+      {
+        cat: "Travel · POL-309",
+        text: "What is the checked baggage loss reimbursement cap in POL-309?",
+      },
+      {
+        cat: "Auto · POL-401",
+        text: "Does POL-401 cover zero-depreciation claims and roadside assistance?",
+      },
+      {
+        cat: "Home · POL-502",
+        text: "What perils and jewelry sub-limits apply under POL-502?",
+      },
+      {
+        cat: "Claim Adjudication",
+        text:
+          "Adjudicate hospitalization claim for MEM-1001 on 2026-06-15 "
+          "for INR 80000 with 2 room days at INR 7000/day",
+      },
+      {
+        cat: "High-Value HITL",
+        text: "Adjudicate hospitalization claim for MEM-1002 on 2026-06-01 for INR 250000",
+      },
+    ];
+
+    let threads = JSON.parse(localStorage.getItem(STORAGE_KEY) || "[]");
+    let activeThreadId = null;
+
     const chatWrap = document.getElementById("chatWrap");
     const scrollArea = document.getElementById("scrollArea");
     const queryInput = document.getElementById("queryInput");
     const sendBtn = document.getElementById("sendBtn");
 
+    function saveThreads() {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(threads));
+      renderSidebar();
+    }
+
+    function renderSidebar() {
+      const list = document.getElementById("threadList");
+      list.innerHTML = "";
+      threads.forEach((t) => {
+        const item = document.createElement("div");
+        item.className = "thread-item" + (t.id === activeThreadId ? " active" : "");
+        const title = document.createElement("span");
+        title.className = "thread-title";
+        title.textContent = t.title || t.id;
+        title.onclick = () => loadThread(t.id);
+        const del = document.createElement("button");
+        del.className = "del-thread";
+        del.textContent = "×";
+        del.title = "Delete chat";
+        del.onclick = (e) => {
+          e.stopPropagation();
+          threads = threads.filter((x) => x.id !== t.id);
+          if (activeThreadId === t.id) startNewThread();
+          else saveThreads();
+        };
+        item.appendChild(title);
+        item.appendChild(del);
+        list.appendChild(item);
+      });
+    }
+
+    function renderWelcome() {
+      chatWrap.innerHTML = "";
+      const box = document.createElement("div");
+      box.className = "welcome";
+      box.innerHTML = `
+        <h2>Ask anything — unlimited multi-turn questions</h2>
+        <p>Start with any prompt below or type your own follow-up questions in the thread.</p>
+      `;
+      const grid = document.createElement("div");
+      grid.className = "grid-prompts";
+      SAMPLE_PROMPTS.forEach((p) => {
+        const card = document.createElement("div");
+        card.className = "prompt-card";
+        card.innerHTML = `
+          <div class="prompt-cat">${p.cat}</div>
+          <div class="prompt-text">${p.text}</div>
+        `;
+        card.onclick = () => {
+          queryInput.value = p.text;
+          sendMessage();
+        };
+        grid.appendChild(card);
+      });
+      box.appendChild(grid);
+      chatWrap.appendChild(box);
+    }
+
+    function togglePromptLibrary() {
+      if (chatWrap.querySelector(".welcome")) {
+        if (activeThreadId) loadThread(activeThreadId);
+      } else {
+        renderWelcome();
+      }
+    }
+
+    function startNewThread() {
+      activeThreadId = null;
+      renderSidebar();
+      renderWelcome();
+      queryInput.focus();
+    }
+
+    function loadThread(id) {
+      activeThreadId = id;
+      renderSidebar();
+      chatWrap.innerHTML = "";
+      const thread = threads.find((t) => t.id === id);
+      if (!thread || !thread.turns.length) {
+        renderWelcome();
+        return;
+      }
+      thread.turns.forEach((turn) => {
+        if (turn.role === "user") {
+          appendUserBubble(turn.text);
+        } else {
+          const target = createAssistantPlaceholder();
+          renderResponse(target, turn.payload, false);
+        }
+      });
+    }
+
     function scrollToBottom() {
       scrollArea.scrollTop = scrollArea.scrollHeight;
-    }
-
-    function usePrompt(text) {
-      queryInput.value = text;
-      sendMessage();
-    }
-
-    function newChat() {
-      document.getElementById("threadId").value = "";
-      chatWrap.innerHTML = "";
-      const empty = document.createElement("div");
-      empty.className = "empty-state";
-      empty.id = "emptyState";
-      empty.innerHTML = `
-        <h3>New conversation</h3>
-        <p>Ask a policy question or submit a claim for adjudication.</p>
-      `;
-      chatWrap.appendChild(empty);
     }
 
     function handleKey(e) {
@@ -362,8 +509,8 @@ UNDERWRITER_WORKBENCH_HTML = r"""<!DOCTYPE html>
     }
 
     function appendUserBubble(text) {
-      const empty = document.getElementById("emptyState");
-      if (empty) empty.remove();
+      const welcome = chatWrap.querySelector(".welcome");
+      if (welcome) welcome.remove();
       const wrap = document.createElement("div");
       wrap.className = "msg user";
       const bubble = document.createElement("div");
@@ -389,12 +536,21 @@ UNDERWRITER_WORKBENCH_HTML = r"""<!DOCTYPE html>
       return { wrap, bubble, meta };
     }
 
-    function renderResponse(target, payload) {
-      document.getElementById("rawJson").textContent = JSON.stringify(payload, null, 2);
-      if (payload.thread_id) {
-        document.getElementById("threadId").value = payload.thread_id;
+    function recordAssistantTurn(payload) {
+      if (!payload || !payload.thread_id) return;
+      let thread = threads.find((t) => t.id === payload.thread_id);
+      if (!thread) return;
+      const last = thread.turns[thread.turns.length - 1];
+      if (last && last.role === "assistant") {
+        last.payload = payload;
+      } else {
+        thread.turns.push({ role: "assistant", payload });
       }
+      saveThreads();
+    }
 
+    function renderResponse(target, payload, persist = true) {
+      document.getElementById("rawJson").textContent = JSON.stringify(payload, null, 2);
       const fa = payload.final_answer;
       target.bubble.textContent = fa && fa.answer
         ? fa.answer
@@ -447,6 +603,7 @@ UNDERWRITER_WORKBENCH_HTML = r"""<!DOCTYPE html>
         badge.textContent = "Rejected · INR 0";
         target.meta.appendChild(badge);
       }
+      if (persist) recordAssistantTurn(payload);
       scrollToBottom();
     }
 
@@ -455,12 +612,17 @@ UNDERWRITER_WORKBENCH_HTML = r"""<!DOCTYPE html>
       if (!q) return;
       queryInput.value = "";
       sendBtn.disabled = true;
+
+      if (!activeThreadId) {
+        activeThreadId = "thr-" + Math.random().toString(36).slice(2, 10);
+        threads.unshift({ id: activeThreadId, title: q.slice(0, 42), turns: [] });
+      }
+      const thread = threads.find((t) => t.id === activeThreadId);
+      thread.turns.push({ role: "user", text: q });
+      saveThreads();
+
       appendUserBubble(q);
       const target = createAssistantPlaceholder();
-
-      const body = { query: q };
-      const tid = document.getElementById("threadId").value.trim();
-      if (tid) body.thread_id = tid;
 
       try {
         const res = await fetch("/v1/query/stream", {
@@ -469,12 +631,12 @@ UNDERWRITER_WORKBENCH_HTML = r"""<!DOCTYPE html>
             "Content-Type": "application/json",
             "X-API-Key": document.getElementById("roleKey").value,
           },
-          body: JSON.stringify(body),
+          body: JSON.stringify({ query: q, thread_id: activeThreadId }),
         });
 
         if (!res.ok) {
           const err = await res.json().catch(() => ({ detail: `HTTP ${res.status}` }));
-          renderResponse(target, err);
+          renderResponse(target, err, false);
           return;
         }
 
@@ -503,7 +665,7 @@ UNDERWRITER_WORKBENCH_HTML = r"""<!DOCTYPE html>
               target.bubble.textContent = `Running: ${steps.join(" → ")}...`;
               scrollToBottom();
             } else if (eventType === "final" || data.final_answer !== undefined || data.status) {
-              renderResponse(target, data);
+              renderResponse(target, data, true);
             }
           }
         }
@@ -531,11 +693,14 @@ UNDERWRITER_WORKBENCH_HTML = r"""<!DOCTYPE html>
           }),
         });
         const data = await res.json();
-        renderResponse(target, data);
+        renderResponse(target, data, true);
       } catch (err) {
         target.bubble.textContent = `Approval failed: ${err.message}`;
       }
     }
+
+    renderSidebar();
+    renderWelcome();
   </script>
 </body>
 </html>

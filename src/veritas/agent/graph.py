@@ -57,10 +57,16 @@ def build_policy_agent_graph(
 
     def router_node(state: AgentState) -> dict[str, Any]:
         query = state["query"]
-        route = llm.route_query(query)
+        prior_messages = list(state.get("messages", []))
+        try:
+            route = llm.route_query(query, history=prior_messages)
+        except TypeError:
+            route = llm.route_query(query)
+        updated_messages = prior_messages + [{"role": "user", "content": query}]
         trace = list(state.get("trace", [])) + ["router"]
         return {
             "active_query": query,
+            "messages": updated_messages,
             "route": route,
             "rewrite_count": 0,
             "max_rewrites": state.get("max_rewrites", max_rewrites),
@@ -231,9 +237,13 @@ def build_policy_agent_graph(
                 "human_review_status": review_status,
             }
         )
+        messages = list(state.get("messages", [])) + [
+            {"role": "assistant", "content": verified.answer}
+        ]
         trace = list(state.get("trace", [])) + ["synthesize"]
         return {
             "final_answer": verified,
+            "messages": messages,
             "trace": trace,
         }
 

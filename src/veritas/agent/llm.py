@@ -40,7 +40,9 @@ _SYNONYM_REWRITES: dict[str, str] = {
 class AgentLLM(Protocol):
     """Vendor-agnostic structured LLM interface for LangGraph nodes."""
 
-    def route_query(self, query: str) -> RouteDecision: ...
+    def route_query(
+        self, query: str, history: list[dict[str, str]] | None = None
+    ) -> RouteDecision: ...
 
     def grade_evidence(self, query: str, chunks: list[PolicyChunk]) -> RelevanceGrade: ...
 
@@ -71,11 +73,17 @@ def _infer_claim_type(lower_q: str) -> ClaimType:
 class DeterministicRuleLLM:
     """Zero-API-key deterministic agent brain for fast offline tests and CI."""
 
-    def route_query(self, query: str) -> RouteDecision:
+    def route_query(
+        self, query: str, history: list[dict[str, str]] | None = None
+    ) -> RouteDecision:
         cleaned = query.strip()
         lower_q = cleaned.lower()
+        prior_text = " ".join(
+            m.get("content", "") for m in (history or [])[-4:] if m.get("role") == "user"
+        )
+        combined = f"{prior_text} {cleaned}".strip() if prior_text else cleaned
 
-        if len(cleaned.split()) < 3 and not _MEMBER_RE.search(cleaned):
+        if len(cleaned.split()) < 3 and not _MEMBER_RE.search(combined):
             return RouteDecision(
                 intent="clarify",
                 clarification_question=(
@@ -84,8 +92,8 @@ class DeterministicRuleLLM:
                 ),
             )
 
-        member_match = _MEMBER_RE.search(cleaned)
-        policy_match = _POLICY_RE.search(cleaned)
+        member_match = _MEMBER_RE.search(cleaned) or _MEMBER_RE.search(prior_text)
+        policy_match = _POLICY_RE.search(cleaned) or _POLICY_RE.search(prior_text)
         date_match = _DATE_RE.search(cleaned)
         room_days_match = _ROOM_DAYS_RE.search(cleaned)
         room_rate_match = _ROOM_RATE_RE.search(cleaned)
@@ -245,12 +253,19 @@ class GeminiAgentLLM:
         )
         return schema.model_validate_json(response.text)
 
-    def route_query(self, query: str) -> RouteDecision:
+    def route_query(
+        self, query: str, history: list[dict[str, str]] | None = None
+    ) -> RouteDecision:
+        hist_block = "\n".join(
+            f"{m.get('role', 'user')}: {m.get('content', '')}" for m in (history or [])[-6:]
+        )
+        ctx = f"Conversation history:\n{hist_block}\n\n" if hist_block else ""
         prompt = (
             "You are a strict insurance compliance router. Classify the user request into "
             "'policy_qa', 'claim_adjudication' (only when a member_id and claimed_amount_inr "
-            "are provided), or 'clarify'. Extract structured fields accurately without guessing.\n"
-            f"User query: {query}"
+            "are provided), or 'clarify'. Carry forward policy_code or member_id from "
+            "conversation history when the user asks a follow-up question.\n"
+            f"{ctx}User query: {query}"
         )
         return self._structured_call(prompt, RouteDecision)  # type: ignore[return-value]
 
