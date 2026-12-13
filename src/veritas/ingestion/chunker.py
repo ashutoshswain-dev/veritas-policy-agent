@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import re
 from pathlib import Path
 
@@ -34,17 +35,33 @@ def parse_frontmatter(raw_content: str, source_path: str) -> tuple[DocumentMetad
     return DocumentMetadata(**meta_dict), body
 
 
-def extract_pdf_text(pdf_path: Path | str) -> str:
-    """Extract page-tagged text from a PDF file using pypdf."""
+def extract_pdf_bytes(pdf_bytes: bytes) -> str:
+    """Extract page-tagged text from raw PDF bytes using pypdf."""
     from pypdf import PdfReader
+    from pypdf.errors import PdfReadError
 
-    reader = PdfReader(str(pdf_path))
+    if not pdf_bytes:
+        raise ValueError("Uploaded PDF file is empty.")
+
+    try:
+        reader = PdfReader(io.BytesIO(pdf_bytes))
+    except PdfReadError as exc:
+        raise ValueError(f"Invalid or corrupted PDF file: {exc}") from exc
+
     pages: list[str] = []
     for idx, page in enumerate(reader.pages, start=1):
         extracted = (page.extract_text() or "").strip()
         if extracted:
             pages.append(f"## Page {idx}\n{extracted}")
+
+    if not pages:
+        raise ValueError("No extractable text found in uploaded PDF.")
     return "\n\n".join(pages)
+
+
+def extract_pdf_text(pdf_path: Path | str) -> str:
+    """Extract page-tagged text from a PDF file using pypdf."""
+    return extract_pdf_bytes(Path(pdf_path).read_bytes())
 
 
 def _window_words(text: str, max_words: int, overlap_words: int) -> list[str]:

@@ -17,6 +17,7 @@ dependencies = [
     "pydantic>=2.7.0",
     "pydantic-settings>=2.3.0",
     "pypdf>=5.0.0",
+    "python-multipart>=0.0.9",
     "uvicorn>=0.30.0",
 ]
 

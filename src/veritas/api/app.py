@@ -9,7 +9,18 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Any
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response, status
+from fastapi import (
+    Depends,
+    FastAPI,
+    File,
+    Form,
+    Header,
+    HTTPException,
+    Request,
+    Response,
+    UploadFile,
+    status,
+)
 from fastapi.responses import HTMLResponse, PlainTextResponse, StreamingResponse
 from langgraph.types import Command
 
@@ -245,6 +256,73 @@ def create_app(
         )
         metrics.observe_duration(time.perf_counter() - t0)
         metrics.inc("veritas_requests_total", endpoint="/v1/policies/ingest", status="200")
+        return ingested
+
+
+    @api.post("/v1/policies/ingest/pdf", response_model=IngestResult)
+    async def ingest_policy_pdf(
+        request: Request,
+        principal: AdminPrincipal,
+        file: Annotated[UploadFile, File(...)],
+        doc_id: Annotated[str, Form(min_length=2, max_length=32)],
+        title: Annotated[str, Form(min_length=2, max_length=200)],
+        category: Annotated[str, Form(min_length=2, max_length=80)] = "compliance_policy",
+        effective_date: Annotated[str, Form(min_length=8, max_length=32)] = "2026-01-01",
+    ) -> IngestResult:
+        nonlocal retriever, graph
+        t0 = time.perf_counter()
+        req_id = getattr(request.state, "request_id", _resolve_request_id(request))
+
+        filename = (file.filename or "").lower()
+        content_type = (file.content_type or "").lower()
+        if not filename.endswith(".pdf") and content_type not in {
+            "application/pdf",
+            "application/x-pdf",
+        }:
+            metrics.inc("veritas_requests_total", endpoint="/v1/policies/ingest/pdf", status="400")
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Uploaded file must be a PDF (.pdf).",
+            )
+
+        pdf_bytes = await file.read()
+        try:
+            ingested = corpus_manager.ingest_pdf_bytes(
+                doc_id=doc_id,
+                title=title,
+                category=category,
+                effective_date=effective_date,
+                pdf_bytes=pdf_bytes,
+            )
+        except ValueError as exc:
+            metrics.inc("veritas_requests_total", endpoint="/v1/policies/ingest/pdf", status="400")
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=str(exc),
+            ) from exc
+
+        if not ingested.deduplicated:
+            retriever = _make_retriever()
+            graph = build_policy_agent_graph(
+                retriever=retriever,
+                db=db,
+                llm=resolved_llm,
+                checkpointer=checkpointer,
+            )
+
+        audit.append_event(
+            thread_id=f"policy-{ingested.doc_id}",
+            request_id=req_id,
+            actor_key_id=principal.key_id,
+            actor_role=principal.role,
+            event_type="POLICY_PDF_INGESTED",
+            payload={
+                **ingested.model_dump(mode="json"),
+                "source_filename": file.filename or "upload.pdf",
+            },
+        )
+        metrics.observe_duration(time.perf_counter() - t0)
+        metrics.inc("veritas_requests_total", endpoint="/v1/policies/ingest/pdf", status="200")
         return ingested
 
     @api.post("/v1/query", response_model=QueryResponse)

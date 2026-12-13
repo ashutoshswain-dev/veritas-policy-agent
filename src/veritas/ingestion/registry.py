@@ -8,7 +8,11 @@ from pathlib import Path
 
 from pydantic import BaseModel
 
-from veritas.ingestion.chunker import chunk_markdown_document, load_policy_corpus
+from veritas.ingestion.chunker import (
+    chunk_markdown_document,
+    extract_pdf_bytes,
+    load_policy_corpus,
+)
 from veritas.ingestion.models import PolicyChunk
 
 
@@ -116,6 +120,25 @@ class PolicyCorpusManager:
             deduplicated=False,
             chunks_added=len(new_doc_chunks),
             total_corpus_chunks=len(self._chunks),
+        )
+
+
+    def ingest_pdf_bytes(
+        self,
+        *,
+        doc_id: str,
+        title: str,
+        category: str,
+        effective_date: str,
+        pdf_bytes: bytes,
+    ) -> IngestResult:
+        extracted_markdown = extract_pdf_bytes(pdf_bytes)
+        return self.ingest_markdown_document(
+            doc_id=doc_id,
+            title=title,
+            category=category,
+            effective_date=effective_date,
+            body_markdown=extracted_markdown,
         )
 
     def dump_state_json(self) -> str:
