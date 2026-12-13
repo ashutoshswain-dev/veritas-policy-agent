@@ -253,6 +253,17 @@ def create_app(
             )
         return {"status": "ok", "llm_mode": llm_mode}
 
+    @api.get("/v1/policies")
+    def list_policies() -> dict[str, Any]:
+        grouped: dict[str, dict[str, Any]] = {}
+        for ch in corpus_manager._chunks:
+            entry = grouped.setdefault(
+                ch.doc_id,
+                {"doc_id": ch.doc_id, "title": ch.title, "chunk_count": 0},
+            )
+            entry["chunk_count"] += 1
+        return {"policies": sorted(grouped.values(), key=lambda x: x["doc_id"])}
+
     @api.get("/v1/system/status")
     def system_status() -> dict[str, Any]:
         return {

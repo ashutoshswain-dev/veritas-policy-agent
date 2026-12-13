@@ -151,9 +151,14 @@ def build_policy_agent_graph(
     def retrieve_node(state: AgentState) -> dict[str, Any]:
         route = state.get("route")
         doc_filter = route.policy_code if route else None
+        query = state["active_query"]
+        is_broad = any(
+            k in query.lower()
+            for k in ("all points", "summarize", "summary", "full policy", "cover all")
+        )
         results = retriever.search(
             query=state["active_query"],
-            top_k=4,
+            top_k=10 if is_broad else 5,
             doc_id=doc_filter,
         )
         trace = list(state.get("trace", [])) + ["retrieve"]

@@ -409,6 +409,11 @@ UNDERWRITER_WORKBENCH_HTML = r"""<!DOCTYPE html>
       <button class="new-btn" onclick="startNewThread()">+ New Chat</button>
       <button class="upload-btn" onclick="openModal('uploadModal')">+ Upload Policy PDF</button>
     </div>
+    <div class="side-label">Indexed Policies</div>
+    <div
+      id="policyList"
+      style="display:flex;flex-direction:column;gap:3px;max-height:150px;overflow-y:auto;"
+    ></div>
     <div class="side-label">Recent Conversations</div>
     <div class="thread-list" id="threadList"></div>
     <div class="side-footer" id="sysStatus">
@@ -592,6 +597,28 @@ UNDERWRITER_WORKBENCH_HTML = r"""<!DOCTYPE html>
       }
       if (inList) html += "</ul>";
       return html || "<p></p>";
+    }
+
+    async function refreshPolicies() {
+      try {
+        const res = await fetch("/v1/policies");
+        const data = await res.json();
+        const box = document.getElementById("policyList");
+        box.innerHTML = "";
+        (data.policies || []).forEach((p) => {
+          const row = document.createElement("div");
+          row.className = "thread-item";
+          row.title = `Click to summarize all points in ${p.doc_id}`;
+          row.innerHTML =
+            `<span class="thread-title"><strong>${p.doc_id}</strong> · ${p.title}</span>` +
+            `<span style="font-size:11px;color:var(--accent);">${p.chunk_count}c</span>`;
+          row.onclick = () => {
+            queryInput.value = `Summarize and cover all points in ${p.doc_id}`;
+            sendMessage();
+          };
+          box.appendChild(row);
+        });
+      } catch {}
     }
 
     async function refreshStatus() {
@@ -912,6 +939,7 @@ UNDERWRITER_WORKBENCH_HTML = r"""<!DOCTYPE html>
       const data = await res.json();
       out.textContent = JSON.stringify(data, null, 2);
       refreshStatus();
+      refreshPolicies();
     }
 
     async function uploadPolicyPdf() {
@@ -937,6 +965,7 @@ UNDERWRITER_WORKBENCH_HTML = r"""<!DOCTYPE html>
       const data = await res.json();
       out.textContent = JSON.stringify(data, null, 2);
       refreshStatus();
+      refreshPolicies();
     }
 
     async function inspectAudit() {
@@ -957,6 +986,7 @@ UNDERWRITER_WORKBENCH_HTML = r"""<!DOCTYPE html>
     renderSidebar();
     renderWelcome();
     refreshStatus();
+    refreshPolicies();
   </script>
 </body>
 </html>

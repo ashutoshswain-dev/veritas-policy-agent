@@ -273,16 +273,29 @@ class DeterministicRuleLLM:
                 abstained=True,
             )
 
-        lead = chunks[0]
-        clean_lines = [
-            re.sub(r"^#{1,6}\s*", "", ln).strip()
-            for ln in lead.raw_text.splitlines()
-            if ln.strip()
+        is_broad = any(
+            kw in query.lower()
+            for kw in (
+                "all points", "summarize", "summary", "full policy", "everything", "cover all"
+            )
+        )
+        selected = chunks[:6] if is_broad else chunks[:3]
+        used_citations = [
+            Citation(chunk_id=c.chunk_id, doc_id=c.doc_id, section_path=c.section_path)
+            for c in selected
         ]
-        body = "\n".join(clean_lines)
+        sections: list[str] = []
+        for c in selected:
+            clean_lines = [
+                re.sub(r"^#{1,6}\s*", "", ln).strip()
+                for ln in c.raw_text.splitlines()
+                if ln.strip()
+            ]
+            body = "\n".join(clean_lines)
+            sections.append(f"**{c.section_path}** (`{c.chunk_id}`)\n{body}")
         return FinalAnswer(
-            answer=f"**{lead.section_path}** (`{lead.chunk_id}`)\n\n{body}",
-            citations=citations,
+            answer="\n\n---\n\n".join(sections),
+            citations=used_citations,
             abstained=False,
         )
 

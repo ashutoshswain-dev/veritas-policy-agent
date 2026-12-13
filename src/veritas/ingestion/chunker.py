@@ -56,7 +56,32 @@ def extract_pdf_bytes(pdf_bytes: bytes) -> str:
 
     if not pages:
         raise ValueError("No extractable text found in uploaded PDF.")
-    return "\n\n".join(pages)
+    return _structure_pdf_headings("\n\n".join(pages))
+
+
+def _structure_pdf_headings(raw_text: str) -> str:
+    """Promote numbered or uppercase PDF section lines into Markdown headings."""
+    out: list[str] = []
+    for line in raw_text.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            out.append("")
+            continue
+        if re.match(r"^(?:SECTION|ARTICLE|PART)\s+[0-9IVXLC]+\b", stripped, re.IGNORECASE):
+            out.append(f"## {stripped}")
+        elif re.match(r"^\d+\.\d+(?:\.\d+)?\s+[A-Z][A-Za-z0-9\s,&()-]{2,80}$", stripped):
+            out.append(f"### {stripped}")
+        elif re.match(r"^\d+\.\s+[A-Z][A-Za-z0-9\s,&()-]{2,80}$", stripped):
+            out.append(f"## {stripped}")
+        elif (
+            stripped.isupper()
+            and 4 <= len(stripped) <= 70
+            and sum(ch.isalpha() for ch in stripped) >= 4
+        ):
+            out.append(f"## {stripped.title()}")
+        else:
+            out.append(stripped)
+    return "\n".join(out)
 
 
 def extract_pdf_text(pdf_path: Path | str) -> str:
