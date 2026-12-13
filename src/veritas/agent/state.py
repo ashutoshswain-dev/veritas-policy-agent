@@ -9,8 +9,9 @@ from veritas.tools.models import ClaimType, MemberPolicyRecord, PayoutBreakdown
 
 
 class RouteDecision(BaseModel):
-    intent: Literal["policy_qa", "claim_adjudication", "clarify"]
+    intent: Literal["policy_qa", "claim_adjudication", "compare", "clarify"]
     policy_code: str | None = None
+    policy_codes: list[str] = Field(default_factory=list)
     member_id: str | None = None
     claim_date: str | None = None
     claim_type: ClaimType | None = None

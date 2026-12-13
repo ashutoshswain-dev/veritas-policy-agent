@@ -150,17 +150,32 @@ def build_policy_agent_graph(
 
     def retrieve_node(state: AgentState) -> dict[str, Any]:
         route = state.get("route")
-        doc_filter = route.policy_code if route else None
         query = state["active_query"]
-        is_broad = any(
-            k in query.lower()
-            for k in ("all points", "summarize", "summary", "full policy", "cover all")
-        )
-        results = retriever.search(
-            query=state["active_query"],
-            top_k=10 if is_broad else 5,
-            doc_id=doc_filter,
-        )
+        if route and route.intent == "compare" and len(route.policy_codes) >= 2:
+            per_policy_results = [
+                retriever.search(query=query, top_k=3, doc_id=code)
+                for code in route.policy_codes
+            ]
+            interleaved = []
+            seen_ids: set[str] = set()
+            max_len = max((len(r) for r in per_policy_results), default=0)
+            for idx in range(max_len):
+                for group in per_policy_results:
+                    if idx < len(group) and group[idx].chunk.chunk_id not in seen_ids:
+                        seen_ids.add(group[idx].chunk.chunk_id)
+                        interleaved.append(group[idx])
+            results = interleaved
+        else:
+            doc_filter = route.policy_code if route else None
+            is_broad = any(
+                k in query.lower()
+                for k in ("all points", "summarize", "summary", "full policy", "cover all")
+            )
+            results = retriever.search(
+                query=query,
+                top_k=10 if is_broad else 5,
+                doc_id=doc_filter,
+            )
         trace = list(state.get("trace", [])) + ["retrieve"]
         return {
             "retrieved_chunks": [r.chunk for r in results],

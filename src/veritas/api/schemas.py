@@ -4,13 +4,16 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from veritas.agent.state import FinalAnswer
+from veritas.agent.state import Citation, FinalAnswer
+from veritas.ingestion.claim_parser import ParsedClaimBill
 from veritas.ingestion.registry import IngestResult
 from veritas.observability.audit import AuditEvent
+from veritas.tools.models import PayoutBreakdown
 
 __all__ = [
     "ApprovalRequest",
     "AuditTrailResponse",
+    "ClaimPdfAdjudicationResponse",
     "HealthResponse",
     "IngestResult",
     "PolicyIngestRequest",
@@ -71,3 +74,16 @@ class HealthResponse(BaseModel):
     chunks_indexed: int
     llm_mode: str
     embedder_mode: str
+
+
+class ClaimPdfAdjudicationResponse(BaseModel):
+    thread_id: str
+    request_id: str
+    status: Literal["COMPLETED", "PENDING_APPROVAL"]
+    member_id: str
+    policy_code: str
+    parsed_bill: ParsedClaimBill
+    deduction_ledger: PayoutBreakdown
+    cited_sections: list[Citation] = Field(default_factory=list)
+    markdown_table: str
+    latency_ms: float

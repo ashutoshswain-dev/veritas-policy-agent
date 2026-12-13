@@ -231,6 +231,28 @@ UNDERWRITER_WORKBENCH_HTML = r"""<!DOCTYPE html>
       line-height: 1.6;
       font-size: 14.5px;
     }
+    .bubble table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 10px 0;
+      font-size: 13px;
+    }
+    .bubble th, .bubble td {
+      border: 1px solid var(--border);
+      padding: 7px 10px;
+      text-align: left;
+      vertical-align: top;
+    }
+    .bubble th {
+      background: rgba(56, 189, 248, 0.1);
+      color: var(--accent);
+      font-weight: 600;
+    }
+    .bubble h3, .bubble h4 {
+      margin: 6px 0 8px;
+      font-size: 15px;
+      color: #f8fafc;
+    }
     .msg.user .bubble {
       background: linear-gradient(135deg, #0ea5e9, #38bdf8);
       color: var(--accent-dark);
@@ -434,6 +456,8 @@ UNDERWRITER_WORKBENCH_HTML = r"""<!DOCTYPE html>
           <option value="adk_admin_demo_key">Role: Admin</option>
         </select>
         <button class="btn-pill" onclick="openModal('llmModal')">API Key / Model</button>
+        <button class="btn-pill" onclick="openModal('claimPdfModal')">Adjudicate Claim PDF</button>
+        <button class="btn-pill" onclick="exportDecisionMemo()">Export Decision Memo</button>
         <button class="btn-pill" onclick="inspectAudit()">Audit Trail</button>
         <button class="btn-pill" onclick="togglePromptLibrary()">Prompt Library</button>
       </div>
@@ -509,6 +533,35 @@ UNDERWRITER_WORKBENCH_HTML = r"""<!DOCTYPE html>
     </div>
   </div>
 
+  <!-- Claim Bill PDF Adjudicator Modal -->
+  <div
+    class="modal-backdrop"
+    id="claimPdfModal"
+    onclick="if(event.target===this)closeModal('claimPdfModal')"
+  >
+    <div class="modal">
+      <h3>Adjudicate Claim Bill / Medical Invoice PDF</h3>
+      <p style="margin:0;color:var(--muted);font-size:13px;">
+        Uploads a hospital invoice or claim bill PDF via
+        <code>POST /v1/claims/adjudicate/pdf</code>,
+        extracts line items, and computes the deterministic deduction ledger.
+      </p>
+      <input id="claimPdfMemberId" placeholder="Optional Member ID override (e.g., MEM-1001)" />
+      <input id="claimPdfFile" type="file" accept=".pdf,application/pdf" />
+      <div style="display:flex;gap:8px;justify-content:flex-end;">
+        <button class="btn-pill" onclick="closeModal('claimPdfModal')">Cancel</button>
+        <button
+          class="btn-send"
+          style="height:36px;padding:6px 14px;"
+          onclick="adjudicateClaimPdf()"
+        >
+          Adjudicate PDF
+        </button>
+      </div>
+      <pre id="claimPdfOut" style="display:none;"></pre>
+    </div>
+  </div>
+
   <!-- Audit Trail Modal -->
   <div
     class="modal-backdrop"
@@ -575,25 +628,60 @@ UNDERWRITER_WORKBENCH_HTML = r"""<!DOCTYPE html>
         .replace(/>/g, "&gt;");
     }
 
+    function formatInlineMarkdown(str) {
+      return str
+        .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+        .replace(/`([^`]+)`/g, "<code>$1</code>");
+    }
+
     function renderMarkdown(raw) {
       const escaped = escapeHtml(raw || "");
       const lines = escaped.split("\n");
       let html = "";
       let inList = false;
+      let i = 0;
 
-      for (const line of lines) {
-        const trimmed = line.trim();
-        const formatted = trimmed
-          .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
-          .replace(/`([^`]+)`/g, "<code>$1</code>");
+      while (i < lines.length) {
+        const trimmed = lines[i].trim();
 
-        if (/^[-*]\s+/.test(trimmed)) {
+        if (
+          trimmed.startsWith("|") &&
+          i + 1 < lines.length &&
+          /^\|[\s\-:|]+\|$/.test(lines[i + 1].trim())
+        ) {
+          if (inList) { html += "</ul>"; inList = false; }
+          const parseRow = (row) =>
+            row.replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
+          const headers = parseRow(trimmed);
+          html += "<table><thead><tr>";
+          headers.forEach((h) => { html += `<th>${formatInlineMarkdown(h)}</th>`; });
+          html += "</tr></thead><tbody>";
+          i += 2;
+          while (i < lines.length && lines[i].trim().startsWith("|")) {
+            const cells = parseRow(lines[i].trim());
+            html += "<tr>";
+            cells.forEach((c) => { html += `<td>${formatInlineMarkdown(c)}</td>`; });
+            html += "</tr>";
+            i += 1;
+          }
+          html += "</tbody></table>";
+          continue;
+        }
+
+        if (/^###\s+/.test(trimmed)) {
+          if (inList) { html += "</ul>"; inList = false; }
+          html += `<h4>${formatInlineMarkdown(trimmed.replace(/^###\s+/, ""))}</h4>`;
+        } else if (/^##\s+/.test(trimmed)) {
+          if (inList) { html += "</ul>"; inList = false; }
+          html += `<h3>${formatInlineMarkdown(trimmed.replace(/^##\s+/, ""))}</h3>`;
+        } else if (/^[-*]\s+/.test(trimmed)) {
           if (!inList) { html += "<ul>"; inList = true; }
-          html += `<li>${formatted.replace(/^[-*]\s+/, "")}</li>`;
+          html += `<li>${formatInlineMarkdown(trimmed.replace(/^[-*]\s+/, ""))}</li>`;
         } else {
           if (inList) { html += "</ul>"; inList = false; }
-          if (trimmed) html += `<p>${formatted}</p>`;
+          if (trimmed) html += `<p>${formatInlineMarkdown(trimmed)}</p>`;
         }
+        i += 1;
       }
       if (inList) html += "</ul>";
       return html || "<p></p>";
@@ -966,6 +1054,93 @@ UNDERWRITER_WORKBENCH_HTML = r"""<!DOCTYPE html>
       out.textContent = JSON.stringify(data, null, 2);
       refreshStatus();
       refreshPolicies();
+    }
+
+    async function adjudicateClaimPdf() {
+      const fileInput = document.getElementById("claimPdfFile");
+      const memberOverride = document.getElementById("claimPdfMemberId").value.trim();
+      const out = document.getElementById("claimPdfOut");
+      out.style.display = "block";
+      if (!fileInput.files.length) {
+        out.textContent = "Please select a claim bill PDF file.";
+        return;
+      }
+      const fd = new FormData();
+      fd.append("file", fileInput.files[0]);
+      if (memberOverride) fd.append("member_id", memberOverride);
+      if (activeThreadId) fd.append("thread_id", activeThreadId);
+      out.textContent = "Extracting line items and adjudicating claim...";
+      const res = await fetch("/v1/claims/adjudicate/pdf", {
+        method: "POST",
+        headers: { "X-API-Key": document.getElementById("roleKey").value },
+        body: fd,
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        out.textContent = JSON.stringify(data, null, 2);
+        return;
+      }
+      out.style.display = "none";
+      closeModal("claimPdfModal");
+
+      const welcome = chatWrap.querySelector(".welcome");
+      if (welcome) welcome.remove();
+      const userLabel = `Adjudicate Claim PDF: ${fileInput.files[0].name}`;
+      appendUserBubble(userLabel);
+      if (!activeThreadId) {
+        activeThreadId = data.thread_id;
+        threads.unshift({ id: activeThreadId, title: userLabel.slice(0, 44), turns: [] });
+      }
+      const activeThread = threads.find((t) => t.id === activeThreadId);
+      if (activeThread) activeThread.turns.push({ role: "user", text: userLabel });
+
+      const target = createAssistantPlaceholder();
+      const payload = {
+        thread_id: data.thread_id,
+        request_id: data.request_id,
+        status: data.status,
+        trace: ["claim_parser", "calculator", "retriever"],
+        latency_ms: data.latency_ms,
+        final_answer: {
+          answer: data.markdown_table,
+          citations: data.cited_sections || [],
+          abstained: false,
+          requires_human_approval: data.deduction_ledger.requires_human_approval,
+          escalation_reasons: data.deduction_ledger.escalation_reasons || [],
+          approved_payout_inr: data.deduction_ledger.approved_payout_inr,
+          human_review_status: data.deduction_ledger.requires_human_approval
+            ? "PENDING"
+            : "NOT_REQUIRED",
+        },
+      };
+      renderResponse(target, payload);
+      rawJson.textContent = JSON.stringify(data, null, 2);
+    }
+
+    async function exportDecisionMemo() {
+      if (!activeThreadId) {
+        alert("Start or select a conversation thread first to export its Decision Memo.");
+        return;
+      }
+      const apiKey = document.getElementById("roleKey").value;
+      const res = await fetch(
+        `/v1/threads/${encodeURIComponent(activeThreadId)}/dossier?format=markdown`,
+        { headers: { "X-API-Key": apiKey } }
+      );
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({ detail: `HTTP ${res.status}` }));
+        alert(`Decision Memo export blocked: ${err.detail || res.statusText}`);
+        return;
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `veritas-dossier-${activeThreadId}.md`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
     }
 
     async function inspectAudit() {

@@ -11,7 +11,7 @@ from veritas.retrieval.hybrid import tokenize_policy_text
 from veritas.tools.models import ClaimType, PayoutBreakdown
 
 _MEMBER_RE = re.compile(r"\b(MEM-\d+)\b", re.IGNORECASE)
-_POLICY_RE = re.compile(r"\b(POL-\d+)\b", re.IGNORECASE)
+_POLICY_RE = re.compile(r"\b(POL-[A-Z0-9]+)\b", re.IGNORECASE)
 _DATE_RE = re.compile(r"\b(\d{4}-\d{2}-\d{2})\b")
 _AMOUNT_RE = re.compile(r"(?:inr|rs\.?|₹)\s*([0-9][0-9,]*(?:\.\d+)?)", re.IGNORECASE)
 _ROOM_DAYS_RE = re.compile(r"(\d+)\s*(?:room\s*)?days?", re.IGNORECASE)
@@ -120,6 +120,64 @@ def _infer_claim_type(lower_q: str) -> ClaimType:
     return "hospitalization"
 
 
+def _compact_chunk_cell(chunk: PolicyChunk, max_len: int = 160) -> str:
+    clean_lines = [
+        re.sub(r"^#{1,6}\s*", "", ln).strip()
+        for ln in chunk.raw_text.splitlines()
+        if ln.strip()
+    ]
+    body = " ".join(clean_lines).replace("|", "/")
+    if len(body) > max_len:
+        body = body[: max_len - 3].rstrip() + "..."
+    return f"{body} (`{chunk.chunk_id}`)"
+
+
+def _synthesize_comparison(doc_ids: list[str], chunks: list[PolicyChunk]) -> FinalAnswer:
+    by_doc: dict[str, list[PolicyChunk]] = {doc_id: [] for doc_id in doc_ids}
+    for chunk in chunks:
+        if chunk.doc_id in by_doc and len(by_doc[chunk.doc_id]) < 3:
+            by_doc[chunk.doc_id].append(chunk)
+
+    max_rows = max((len(v) for v in by_doc.values()), default=0)
+    header_cols = " | ".join(doc_ids)
+    sep_cols = " | ".join("---" for _ in doc_ids)
+    lines = [
+        f"### Policy Comparison ({' vs '.join(doc_ids)})",
+        "",
+        f"| Clause / Dimension | {header_cols} | Citations |",
+        f"| --- | {sep_cols} | --- |",
+    ]
+    used_chunks: list[PolicyChunk] = []
+    for row_idx in range(max_rows):
+        row_sections: list[str] = []
+        row_cells: list[str] = []
+        row_cites: list[str] = []
+        for doc_id in doc_ids:
+            doc_chunks = by_doc[doc_id]
+            if row_idx < len(doc_chunks):
+                ch = doc_chunks[row_idx]
+                used_chunks.append(ch)
+                row_sections.append(ch.section_path.replace("|", "/"))
+                row_cells.append(_compact_chunk_cell(ch))
+                row_cites.append(f"`{ch.chunk_id}`")
+            else:
+                row_cells.append("No matching clause retrieved")
+        dimension = " / ".join(dict.fromkeys(row_sections)) or f"Clause {row_idx + 1}"
+        lines.append(
+            f"| **{dimension}** | {' | '.join(row_cells)} | {', '.join(row_cites)} |"
+        )
+
+    citations = [
+        Citation(chunk_id=c.chunk_id, doc_id=c.doc_id, section_path=c.section_path)
+        for c in used_chunks
+    ]
+    return FinalAnswer(
+        answer="\n".join(lines),
+        citations=citations,
+        abstained=False,
+    )
+
+
 class DeterministicRuleLLM:
     """Zero-API-key deterministic agent brain for fast offline tests and CI."""
 
@@ -165,6 +223,7 @@ class DeterministicRuleLLM:
             return RouteDecision(
                 intent="claim_adjudication",
                 policy_code=policy_match.group(1).upper() if policy_match else None,
+                policy_codes=[policy_match.group(1).upper()] if policy_match else [],
                 member_id=member_match.group(1).upper(),
                 claim_date=date_match.group(1) if date_match else date(2026, 6, 1).isoformat(),
                 claim_type=_infer_claim_type(lower_q),
@@ -184,9 +243,25 @@ class DeterministicRuleLLM:
                 delay_hours=float(delay_match.group(1)) if delay_match else 0.0,
             )
 
+        seen_policies: list[str] = []
+        for match in _POLICY_RE.finditer(cleaned):
+            code = match.group(1).upper()
+            if code not in seen_policies:
+                seen_policies.append(code)
+
+        if len(seen_policies) >= 2:
+            return RouteDecision(
+                intent="compare",
+                policy_code=seen_policies[0],
+                policy_codes=seen_policies,
+                member_id=member_match.group(1).upper() if member_match else None,
+            )
+
+        single_policy = policy_match.group(1).upper() if policy_match else None
         return RouteDecision(
             intent="policy_qa",
-            policy_code=policy_match.group(1).upper() if policy_match else None,
+            policy_code=single_policy,
+            policy_codes=[single_policy] if single_policy else [],
             member_id=member_match.group(1).upper() if member_match else None,
         )
 
@@ -273,6 +348,21 @@ class DeterministicRuleLLM:
                 abstained=True,
             )
 
+        distinct_docs: list[str] = []
+        for c in chunks:
+            if c.doc_id not in distinct_docs:
+                distinct_docs.append(c.doc_id)
+
+        lower_q = query.lower()
+        is_compare = len(distinct_docs) >= 2 and (
+            len(set(m.upper() for m in _POLICY_RE.findall(query))) >= 2
+            or any(
+                kw in lower_q for kw in ("compare", "comparison", "difference", " vs ", "versus")
+            )
+        )
+        if is_compare:
+            return _synthesize_comparison(distinct_docs, chunks)
+
         is_broad = any(
             kw in query.lower()
             for kw in (
@@ -339,9 +429,10 @@ class GeminiAgentLLM:
         ctx = f"Conversation history:\n{hist_block}\n\n" if hist_block else ""
         prompt = (
             "You are a strict insurance compliance router. Classify the user request into "
-            "'policy_qa', 'claim_adjudication' (only when a member_id and claimed_amount_inr "
-            "are provided), or 'clarify'. Carry forward policy_code or member_id from "
-            "conversation history when the user asks a follow-up question.\n"
+            "'policy_qa', 'compare' (when comparing two or more policies — populate policy_codes "
+            "with every referenced policy code), 'claim_adjudication' (only when a member_id and "
+            "claimed_amount_inr are provided), or 'clarify'. Carry forward policy_code or "
+            "member_id from conversation history when the user asks a follow-up question.\n"
             f"{ctx}User query: {query}"
         )
         return self._structured_call(prompt, RouteDecision)  # type: ignore[return-value]
@@ -368,8 +459,10 @@ class GeminiAgentLLM:
         payout_json = payout.model_dump_json(indent=2) if payout else "None"
         prompt = (
             "Answer the user strictly from the provided policy clauses and deterministic payout "
-            "breakdown. Never invent numbers or cite chunk IDs not listed below. If evidence is "
-            "insufficient, set abstained=true.\n"
+            "breakdown. Never invent numbers or cite chunk IDs not listed below. When comparing "
+            "multiple policies, format the answer as a structured Markdown comparison table with "
+            "exact `chunk_id` citations in every row. If evidence is insufficient, set "
+            "abstained=true.\n"
             f"Query: {query}\n\nDeterministic payout breakdown:\n{payout_json}\n\n"
             f"Policy clauses:\n{context}"
         )

@@ -7,8 +7,9 @@ import time
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import (
     Depends,
@@ -28,9 +29,11 @@ from langgraph.types import Command
 from veritas.agent.graph import build_policy_agent_graph, create_sqlite_checkpointer
 from veritas.agent.llm import AgentLLM, DeterministicRuleLLM, GeminiAgentLLM
 from veritas.agent.resilience import ResilientAgentLLM
+from veritas.agent.state import Citation
 from veritas.api.schemas import (
     ApprovalRequest,
     AuditTrailResponse,
+    ClaimPdfAdjudicationResponse,
     HealthResponse,
     IngestResult,
     PolicyIngestRequest,
@@ -39,8 +42,12 @@ from veritas.api.schemas import (
     ThreadStateResponse,
 )
 from veritas.api.ui import UNDERWRITER_WORKBENCH_HTML
+from veritas.ingestion.claim_parser import (
+    format_deduction_ledger_markdown,
+    parse_claim_bill_pdf_bytes,
+)
 from veritas.ingestion.registry import PolicyCorpusManager
-from veritas.observability.audit import AuditLedger
+from veritas.observability.audit import AuditEvent, AuditLedger
 from veritas.observability.logging import get_logger, log_event
 from veritas.observability.metrics import MetricsRegistry
 from veritas.retrieval.embedder import (
@@ -61,7 +68,9 @@ from veritas.security.guardrails import (
     check_prompt_injection,
     redact_pii,
 )
+from veritas.tools.calculator import calculate_claim_payout
 from veritas.tools.db import DEFAULT_DB_PATH, PolicyDatabase
+from veritas.tools.models import PayoutBreakdown, PayoutCalculationRequest
 
 logger = get_logger("veritas.api")
 
@@ -80,6 +89,108 @@ def _extract_interrupt_payload(raw_interrupts: Any) -> dict[str, Any] | None:
 
 def _format_sse(event: str, data: dict[str, Any]) -> str:
     return f"event: {event}\ndata: {json.dumps(data, default=str)}\n\n"
+
+
+def _build_decision_memo_markdown(
+    *,
+    thread_id: str,
+    thread_status: str,
+    decision_summary: str,
+    payout: PayoutBreakdown | None,
+    citations: list[Citation],
+    review_status: str,
+    reviewer: str | None,
+    reviewer_notes: str | None,
+    escalation_reasons: list[str],
+    member_id: str | None,
+    events: list[AuditEvent],
+    audit_chain_valid: bool,
+) -> str:
+    generated_at = datetime.now(UTC).isoformat()
+    latest_event = events[-1] if events else None
+    latest_hash = latest_event.event_hash if latest_event else "NONE_RECORDED"
+    lines: list[str] = [
+        f"# Veritas Underwriter Decision Memo — `{thread_id}`",
+        "",
+        f"- **Generated At (UTC):** `{generated_at}`",
+        f"- **Thread Status:** `{thread_status}`",
+        f"- **Member ID:** `{member_id or 'N/A'}`",
+        f"- **Policy Code:** `{payout.policy_code if payout else 'N/A'}`",
+        "",
+        "## 1. Claim Decision & Summary",
+        "",
+        decision_summary or "_No decision summary recorded._",
+        "",
+        "## 2. Itemized Payout Math",
+        "",
+    ]
+    if payout is not None:
+        lines.extend(
+            [
+                "| Component | Amount (INR) |",
+                "| --- | --- |",
+                f"| Claimed / Billed Amount | INR {payout.claimed_amount_inr:,.2f} |",
+                f"| Room Rent Disallowance | - INR {payout.room_rent_disallowed_inr:,.2f} |",
+                f"| Deductible Applied | - INR {payout.deductible_applied_inr:,.2f} |",
+                f"| Co-Pay Applied | - INR {payout.copay_applied_inr:,.2f} |",
+                f"| Sum Insured Cap Applied | - INR {payout.sum_insured_cap_applied_inr:,.2f} |",
+                f"| **Net Approved Payout** | **INR {payout.approved_payout_inr:,.2f}** |",
+                "",
+                f"- **Eligible:** `{payout.eligible}`",
+            ]
+        )
+        if payout.denial_reason:
+            lines.append(f"- **Denial Reason:** {payout.denial_reason}")
+        if payout.applied_rules:
+            lines.append(f"- **Applied Rules:** {'; '.join(payout.applied_rules)}")
+    else:
+        lines.append("_No deterministic payout calculation recorded for this thread._")
+
+    lines.extend(["", "## 3. Cited Policy Clauses", ""])
+    if citations:
+        for c in citations:
+            lines.append(f"- `{c.chunk_id}` ({c.doc_id} — {c.section_path})")
+    else:
+        lines.append("_No policy citations recorded._")
+
+    esc_text = ", ".join(escalation_reasons) if escalation_reasons else "None"
+    latest_type = latest_event.event_type if latest_event else "N/A"
+    latest_ts = latest_event.recorded_at if latest_event else "N/A"
+    lines.extend(
+        [
+            "",
+            "## 4. HITL Reviewer Approval Metadata",
+            "",
+            f"- **Human Review Status:** `{review_status}`",
+            f"- **Reviewer:** `{reviewer or 'N/A'}`",
+            f"- **Reviewer Notes:** {reviewer_notes or 'N/A'}",
+            f"- **Escalation Reasons:** {esc_text}",
+            "",
+            "## 5. Cryptographic Audit Stamp (HMAC-SHA256)",
+            "",
+            f"- **Audit Chain Integrity:** `{'VALID' if audit_chain_valid else 'INVALID'}`",
+            f"- **Total Thread Events:** `{len(events)}`",
+            f"- **Latest Event Type:** `{latest_type}`",
+            f"- **Latest Event Timestamp:** `{latest_ts}`",
+            f"- **Latest `event_hash`:** `{latest_hash}`",
+        ]
+    )
+    return "\n".join(lines) + "\n"
+
+
+def _render_decision_memo_html(markdown_body: str, thread_id: str) -> str:
+    import html
+
+    escaped = html.escape(markdown_body)
+    return (
+        "<!doctype html><html lang='en'><head><meta charset='utf-8'/>"
+        f"<title>Veritas Decision Memo - {html.escape(thread_id)}</title>"
+        "<style>body{font-family:system-ui,-apple-system,sans-serif;max-width:860px;"
+        "margin:40px auto;padding:0 20px;color:#0f172a;background:#f8fafc;}"
+        "pre{white-space:pre-wrap;background:#fff;border:1px solid #cbd5e1;"
+        "border-radius:10px;padding:24px;line-height:1.6;font-size:14px;}</style>"
+        f"</head><body><pre>{escaped}</pre></body></html>"
+    )
 
 
 def _resolve_request_id(request: Request) -> str:
@@ -679,6 +790,240 @@ def create_app(
             if cache_key:
                 audit.save_idempotent_response(cache_key, response.model_dump_json())
             return response
+
+    @api.post("/v1/claims/adjudicate/pdf", response_model=ClaimPdfAdjudicationResponse)
+    async def adjudicate_claim_pdf(
+        request: Request,
+        principal: AuthPrincipal,
+        file: Annotated[UploadFile, File(...)],
+        member_id: Annotated[str | None, Form()] = None,
+        thread_id: Annotated[str | None, Form()] = None,
+    ) -> ClaimPdfAdjudicationResponse:
+        t0 = time.perf_counter()
+        req_id = getattr(request.state, "request_id", _resolve_request_id(request))
+        resolved_thread_id = (thread_id or "").strip() or f"thr-{uuid.uuid4().hex[:12]}"
+
+        filename = (file.filename or "").lower()
+        content_type = (file.content_type or "").lower()
+        if not filename.endswith(".pdf") and content_type not in {
+            "application/pdf",
+            "application/x-pdf",
+        }:
+            metrics.inc(
+                "veritas_requests_total", endpoint="/v1/claims/adjudicate/pdf", status="400"
+            )
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Uploaded file must be a PDF (.pdf).",
+            )
+
+        pdf_bytes = await file.read()
+        try:
+            parsed = parse_claim_bill_pdf_bytes(pdf_bytes)
+        except ValueError as exc:
+            metrics.inc(
+                "veritas_requests_total", endpoint="/v1/claims/adjudicate/pdf", status="400"
+            )
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=str(exc),
+            ) from exc
+
+        try:
+            check_prompt_injection(parsed.raw_text)
+        except PromptInjectionError as exc:
+            metrics.inc(
+                "veritas_requests_total", endpoint="/v1/claims/adjudicate/pdf", status="400"
+            )
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=str(exc),
+            ) from exc
+
+        effective_member_id = (member_id or parsed.member_id or "").strip().upper()
+        if not effective_member_id:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Member ID not found in claim PDF and not provided.",
+            )
+
+        member = db.get_member_policy(effective_member_id)
+        if member is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Member '{effective_member_id}' not found.",
+            )
+
+        parsed_with_member = parsed.model_copy(
+            update={"member_id": member.member_id, "policy_code": member.policy_code}
+        )
+        calc_req = PayoutCalculationRequest(
+            member_id=member.member_id,
+            claim_date=parsed.claim_date,
+            claim_type=parsed.claim_type,
+            claimed_amount_inr=parsed.total_billed_inr,
+            room_days=parsed.room_days,
+            daily_room_rate_inr=parsed.daily_room_rate_inr,
+            is_icu=parsed.is_icu,
+            is_emergency_accident=parsed.is_emergency_accident,
+            is_pre_existing_related=parsed.is_pre_existing_related,
+            is_disputed_ped=parsed.is_disputed_ped,
+            is_named_procedure=parsed.is_named_procedure,
+            is_excluded_procedure=parsed.is_excluded_procedure,
+            delay_hours=parsed.delay_hours,
+        )
+        payout = calculate_claim_payout(member, calc_req)
+
+        clause_results = retriever.search(
+            query=f"{member.policy_code} room rent deductible copay waiting period",
+            top_k=3,
+            doc_id=member.policy_code,
+        )
+        cited_sections = [
+            Citation(
+                chunk_id=r.chunk.chunk_id,
+                doc_id=r.chunk.doc_id,
+                section_path=r.chunk.section_path,
+            )
+            for r in clause_results
+        ]
+        markdown_table = format_deduction_ledger_markdown(
+            parsed_with_member, payout, cited_sections
+        )
+        claim_status: Literal["COMPLETED", "PENDING_APPROVAL"] = (
+            "PENDING_APPROVAL" if payout.requires_human_approval else "COMPLETED"
+        )
+        elapsed = time.perf_counter() - t0
+        latency_ms = round(elapsed * 1000.0, 2)
+
+        metrics.observe_duration(elapsed)
+        metrics.inc(
+            "veritas_requests_total",
+            endpoint="/v1/claims/adjudicate/pdf",
+            status=claim_status,
+        )
+        if payout.requires_human_approval:
+            metrics.inc("veritas_hitl_escalations_total")
+
+        audit.append_event(
+            thread_id=resolved_thread_id,
+            request_id=req_id,
+            actor_key_id=principal.key_id,
+            actor_role=principal.role,
+            event_type="CLAIM_PDF_ADJUDICATED",
+            payload={
+                "status": claim_status,
+                "member_id": member.member_id,
+                "policy_code": member.policy_code,
+                "source_filename": file.filename or "claim.pdf",
+                "payout_breakdown": payout.model_dump(mode="json"),
+                "citations": [c.model_dump(mode="json") for c in cited_sections],
+                "approved_payout_inr": payout.approved_payout_inr,
+                "requires_human_approval": payout.requires_human_approval,
+                "markdown_table": markdown_table,
+            },
+        )
+        return ClaimPdfAdjudicationResponse(
+            thread_id=resolved_thread_id,
+            request_id=req_id,
+            status=claim_status,
+            member_id=member.member_id,
+            policy_code=member.policy_code,
+            parsed_bill=parsed_with_member,
+            deduction_ledger=payout,
+            cited_sections=cited_sections,
+            markdown_table=markdown_table,
+            latency_ms=latency_ms,
+        )
+
+    @api.get("/v1/threads/{thread_id}/dossier")
+    def export_thread_dossier(
+        thread_id: str,
+        _principal: UnderwriterPrincipal,
+        format: Literal["markdown", "html"] = "markdown",
+    ) -> Response:
+        config = {"configurable": {"thread_id": thread_id}}
+        snapshot = graph.get_state(config)
+        events = audit.list_events_for_thread(thread_id)
+        if not snapshot.values and not events:
+            raise HTTPException(status_code=404, detail=f"Thread '{thread_id}' not found.")
+
+        values = snapshot.values or {}
+        final_answer = values.get("final_answer")
+        payout = values.get("payout_breakdown")
+        member_policy = values.get("member_policy")
+
+        pdf_event = next(
+            (e for e in reversed(events) if e.event_type == "CLAIM_PDF_ADJUDICATED"),
+            None,
+        )
+        if payout is None and pdf_event is not None:
+            raw_payout = pdf_event.payload.get("payout_breakdown")
+            if raw_payout:
+                payout = PayoutBreakdown.model_validate(raw_payout)
+
+        if final_answer is not None:
+            thread_status = "PENDING_APPROVAL" if snapshot.next else "COMPLETED"
+            decision_summary = final_answer.answer
+            citations = list(final_answer.citations)
+            review_status = final_answer.human_review_status
+            reviewer = final_answer.reviewer
+            reviewer_notes = final_answer.reviewer_notes
+            escalation_reasons = list(final_answer.escalation_reasons)
+            member_id = member_policy.member_id if member_policy else None
+        elif pdf_event is not None:
+            thread_status = str(pdf_event.payload.get("status", "COMPLETED"))
+            decision_summary = str(pdf_event.payload.get("markdown_table", ""))
+            citations = [
+                Citation.model_validate(c) for c in pdf_event.payload.get("citations", [])
+            ]
+            review_status = (
+                "PENDING" if pdf_event.payload.get("requires_human_approval") else "NOT_REQUIRED"
+            )
+            reviewer = None
+            reviewer_notes = None
+            escalation_reasons = list(payout.escalation_reasons) if payout else []
+            member_id = str(pdf_event.payload.get("member_id", "")) or None
+        else:
+            thread_status = "COMPLETED"
+            decision_summary = ""
+            citations = []
+            review_status = "NOT_REQUIRED"
+            reviewer = None
+            reviewer_notes = None
+            escalation_reasons = []
+            member_id = None
+
+        memo_md = _build_decision_memo_markdown(
+            thread_id=thread_id,
+            thread_status=thread_status,
+            decision_summary=decision_summary,
+            payout=payout,
+            citations=citations,
+            review_status=review_status,
+            reviewer=reviewer,
+            reviewer_notes=reviewer_notes,
+            escalation_reasons=escalation_reasons,
+            member_id=member_id,
+            events=events,
+            audit_chain_valid=audit.verify_integrity(),
+        )
+        if format == "html":
+            return HTMLResponse(
+                content=_render_decision_memo_html(memo_md, thread_id),
+                headers={
+                    "Content-Disposition": (
+                        f'attachment; filename="veritas-dossier-{thread_id}.html"'
+                    )
+                },
+            )
+        return Response(
+            content=memo_md,
+            media_type="text/markdown; charset=utf-8",
+            headers={
+                "Content-Disposition": f'attachment; filename="veritas-dossier-{thread_id}.md"'
+            },
+        )
 
     @api.get("/v1/audit/{thread_id}", response_model=AuditTrailResponse)
     def get_audit_trail(
