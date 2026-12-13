@@ -404,7 +404,9 @@ class GeminiAgentLLM:
         if not resolved_key:
             raise ValueError("GEMINI_API_KEY must be set to use GeminiAgentLLM")
         self.model = model
-        self._client = genai.Client(api_key=resolved_key)
+        self._client = genai.Client(
+            api_key=resolved_key, vertexai=str(resolved_key).startswith("AQ.")
+        )
 
     def _structured_call(self, prompt: str, schema: type) -> object:
         from google.genai import types
