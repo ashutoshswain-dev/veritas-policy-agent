@@ -235,8 +235,14 @@ class DeterministicRuleLLM:
             )
 
         lead = chunks[0]
+        clean_lines = [
+            re.sub(r"^#{1,6}\s*", "", ln).strip()
+            for ln in lead.raw_text.splitlines()
+            if ln.strip()
+        ]
+        body = "\n".join(clean_lines)
         return FinalAnswer(
-            answer=f"Based on [{lead.chunk_id}] ({lead.section_path}): {lead.raw_text}",
+            answer=f"**{lead.section_path}** (`{lead.chunk_id}`)\n\n{body}",
             citations=citations,
             abstained=False,
         )

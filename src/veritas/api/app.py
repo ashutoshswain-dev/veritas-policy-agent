@@ -227,6 +227,17 @@ def create_app(
         response.headers["X-Request-ID"] = req_id
         return response
 
+    @api.get("/v1/system/status")
+    def system_status() -> dict[str, Any]:
+        return {
+            "status": "ok",
+            "version": "0.5.0",
+            "llm_mode": llm_mode,
+            "embedder_mode": embedder_mode,
+            "chunks_indexed": len(corpus_manager.all_chunks()),
+            "audit_chain_valid": audit.verify_integrity(),
+        }
+
     @api.get("/health", response_model=HealthResponse)
     def health() -> HealthResponse:
         return HealthResponse(
