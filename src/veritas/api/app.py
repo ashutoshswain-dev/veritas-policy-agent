@@ -200,7 +200,7 @@ def create_app(
 
     api = FastAPI(
         title="Veritas Policy & Compliance Agent API",
-        version="0.4.0",
+        version="0.5.0",
         lifespan=lifespan,
     )
 

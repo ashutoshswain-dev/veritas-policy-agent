@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "veritas-policy-agent"
-version = "0.4.0"
+version = "0.5.0"
 description = "Enterprise Policy & Compliance Adjudication Agent with Hybrid RAG, LangGraph, MCP Tools, and Automated Evals"
 requires-python = ">=3.11"
 dependencies = [
