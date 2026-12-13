@@ -579,7 +579,7 @@ UNDERWRITER_WORKBENCH_HTML = r"""<!DOCTYPE html>
       for (const line of lines) {
         const trimmed = line.trim();
         const formatted = trimmed
-          .replace(/\\*\\*(.+?)\\*\\*/g, "<strong>$1</strong>")
+          .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
           .replace(/`([^`]+)`/g, "<code>$1</code>");
 
         if (/^[-*]\s+/.test(trimmed)) {
