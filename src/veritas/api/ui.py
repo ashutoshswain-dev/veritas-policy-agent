@@ -428,6 +428,7 @@ UNDERWRITER_WORKBENCH_HTML = r"""<!DOCTYPE html>
           <option value="uwk_underwriter_demo_key">Role: Underwriter</option>
           <option value="adk_admin_demo_key">Role: Admin</option>
         </select>
+        <button class="btn-pill" onclick="openModal('llmModal')">API Key / Model</button>
         <button class="btn-pill" onclick="inspectAudit()">Audit Trail</button>
         <button class="btn-pill" onclick="togglePromptLibrary()">Prompt Library</button>
       </div>
@@ -452,6 +453,29 @@ UNDERWRITER_WORKBENCH_HTML = r"""<!DOCTYPE html>
         <pre id="rawJson">No requests yet.</pre>
       </details>
     </footer>
+  </div>
+
+  <!-- Gemini API Key / Model Modal -->
+  <div
+    class="modal-backdrop"
+    id="llmModal"
+    onclick="if(event.target===this)closeModal('llmModal')"
+  >
+    <div class="modal">
+      <h3>Configure Gemini LLM (`GeminiAgentLLM`)</h3>
+      <p style="margin:0;color:var(--muted);font-size:13px;">
+        Paste a Google Gemini API key to switch from offline <code>DeterministicRuleLLM</code>
+        to full natural-language reasoning (saved locally to <code>.env</code>, git-ignored).
+      </p>
+      <input id="geminiKeyInput" type="password" placeholder="AIzaSy..." />
+      <div style="display:flex;gap:8px;justify-content:flex-end;">
+        <button class="btn-pill" onclick="closeModal('llmModal')">Cancel</button>
+        <button class="btn-send" style="height:36px;padding:6px 14px;" onclick="saveGeminiKey()">
+          Activate Gemini
+        </button>
+      </div>
+      <pre id="llmKeyOut" style="display:none;"></pre>
+    </div>
   </div>
 
   <!-- Upload Policy PDF Modal -->
@@ -873,6 +897,21 @@ UNDERWRITER_WORKBENCH_HTML = r"""<!DOCTYPE html>
       } catch (err) {
         target.bubble.textContent = `Approval failed: ${err.message}`;
       }
+    }
+
+    async function saveGeminiKey() {
+      const key = document.getElementById("geminiKeyInput").value.trim();
+      const out = document.getElementById("llmKeyOut");
+      out.style.display = "block";
+      out.textContent = "Activating model...";
+      const res = await fetch("/v1/system/llm-key", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ api_key: key }),
+      });
+      const data = await res.json();
+      out.textContent = JSON.stringify(data, null, 2);
+      refreshStatus();
     }
 
     async function uploadPolicyPdf() {

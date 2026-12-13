@@ -227,6 +227,32 @@ def create_app(
         response.headers["X-Request-ID"] = req_id
         return response
 
+    @api.post("/v1/system/llm-key")
+    def set_llm_key(payload: dict[str, Any]) -> dict[str, Any]:
+        nonlocal resolved_llm, llm_mode
+        api_key = str(payload.get("api_key", "")).strip()
+        if not api_key:
+            os.environ.pop("GEMINI_API_KEY", None)
+            resolved_llm = DeterministicRuleLLM()
+            llm_mode = "DeterministicRuleLLM"
+        else:
+            os.environ["GEMINI_API_KEY"] = api_key
+            Path(".env").write_text(f'GEMINI_API_KEY="{api_key}"\n', encoding="utf-8")
+            resolved_llm = ResilientAgentLLM(
+                primary=GeminiAgentLLM(api_key=api_key),
+                fallback=DeterministicRuleLLM(),
+                on_failover=_record_failover,
+            )
+            llm_mode = "Resilient(GeminiAgentLLM)"
+        nonlocal graph
+        graph = build_policy_agent_graph(
+                retriever=retriever,
+                db=db,
+                llm=resolved_llm,
+                checkpointer=checkpointer,
+            )
+        return {"status": "ok", "llm_mode": llm_mode}
+
     @api.get("/v1/system/status")
     def system_status() -> dict[str, Any]:
         return {

@@ -37,6 +37,37 @@ _SYNONYM_REWRITES: dict[str, str] = {
 }
 
 
+_OVERVIEW_RESPONSE = (
+    "Here is what I can help you with in the **Veritas Underwriter Workbench**:\n\n"
+    "- **POL-204 — Veritas Health Shield:** Inpatient hospitalization up to INR 5,00,000, "
+    "room rent caps (1% standard / 2% ICU), INR 5,000 deductible, 15% senior citizen co-pay, "
+    "and 24-month pre-existing disease (PED) waiting periods.\n"
+    "- **POL-309 — Horizon Travel Guard:** Trip delay reimbursement (over 6 hours), "
+    "trip cancellation, checked baggage loss, and emergency overseas medical cover.\n"
+    "- **POL-401 — DriveSafe Comprehensive Auto:** Zero-depreciation claims, engine protection, "
+    "and 24/7 roadside assistance.\n"
+    "- **POL-502 — HomeShield Property & Contents:** Fire & allied perils, burglary protection, "
+    "and jewelry sub-limits.\n"
+    "- **Deterministic Claim Adjudication & HITL:** Calculate exact payouts for members "
+    "`MEM-1001` through `MEM-1004`—claims above INR 1,50,000 pause automatically for "
+    "Underwriter Approve/Reject review.\n\n"
+    "Ask about any specific clause (e.g., *\"What is the ICU limit in POL-204?\"*) "
+    "or submit a claim!"
+)
+
+_META_PHRASES = (
+    "explain me these",
+    "explain these",
+    "explain this",
+    "what is this",
+    "what are these",
+    "what can you do",
+    "how does this work",
+    "list policies",
+    "all policies",
+    "summarize",
+)
+
 _GREETING_WORDS = {"hi", "hello", "hey", "greetings", "help", "start"}
 
 _WELCOME_MESSAGE = (
@@ -97,6 +128,8 @@ class DeterministicRuleLLM:
             for t in tokens
         ) and any(t in _GREETING_WORDS for t in tokens):
             return RouteDecision(intent="clarify", clarification_question=_WELCOME_MESSAGE)
+        if any(p in lower_q for p in _META_PHRASES) and not _POLICY_RE.search(cleaned):
+            return RouteDecision(intent="clarify", clarification_question=_OVERVIEW_RESPONSE)
         prior_text = " ".join(
             m.get("content", "") for m in (history or [])[-4:] if m.get("role") == "user"
         )
