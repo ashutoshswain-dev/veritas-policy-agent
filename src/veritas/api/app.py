@@ -234,7 +234,7 @@ def create_app(
             "version": "0.5.0",
             "llm_mode": llm_mode,
             "embedder_mode": embedder_mode,
-            "chunks_indexed": len(corpus_manager.all_chunks()),
+            "chunks_indexed": len(corpus_manager._chunks),
             "audit_chain_valid": audit.verify_integrity(),
         }
 

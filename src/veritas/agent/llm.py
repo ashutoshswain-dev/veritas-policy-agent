@@ -42,10 +42,10 @@ _GREETING_WORDS = {"hi", "hello", "hey", "greetings", "help", "start"}
 _WELCOME_MESSAGE = (
     "Hello! I'm Veritas, your policy & claim adjudication assistant. "
     "I can answer grounded coverage questions or adjudicate claims across 4 active policies:\n"
-    "• POL-204 — Veritas Health Shield (hospitalization, ICU, PED waiting periods, co-pay)\n"
-    "• POL-309 — Horizon Travel Guard (trip delay, cancellation, baggage loss, overseas medical)\n"
-    "• POL-401 — DriveSafe Comprehensive Auto (zero-depreciation, engine, roadside assist)\n"
-    "• POL-502 — HomeShield Property & Contents (fire/perils, burglary, jewelry sub-limits)\n\n"
+    "- POL-204 — Veritas Health Shield (hospitalization, ICU, PED waiting periods, co-pay)\n"
+    "- POL-309 — Horizon Travel Guard (trip delay, cancellation, baggage loss, overseas medical)\n"
+    "- POL-401 — DriveSafe Comprehensive Auto (zero-depreciation, engine, roadside assist)\n"
+    "- POL-502 — HomeShield Property & Contents (fire/perils, burglary, jewelry sub-limits)\n\n"
     "Try asking about any policy clause, or adjudicate a claim for MEM-1001 through MEM-1004."
 )
 

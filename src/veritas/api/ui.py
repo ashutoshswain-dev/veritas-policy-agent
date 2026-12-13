@@ -542,7 +542,6 @@ UNDERWRITER_WORKBENCH_HTML = r"""<!DOCTYPE html>
 
     function escapeHtml(str) {
       return str
-        .replace(/&/g, "&amp;")
         .replace(/</g, "&lt;")
         .replace(/>/g, "&gt;");
     }
@@ -559,9 +558,9 @@ UNDERWRITER_WORKBENCH_HTML = r"""<!DOCTYPE html>
           .replace(/\\*\\*(.+?)\\*\\*/g, "<strong>$1</strong>")
           .replace(/`([^`]+)`/g, "<code>$1</code>");
 
-        if (/^[-•*]\s+/.test(trimmed)) {
+        if (/^[-*]\s+/.test(trimmed)) {
           if (!inList) { html += "<ul>"; inList = true; }
-          html += `<li>${formatted.replace(/^[-•*]\s+/, "")}</li>`;
+          html += `<li>${formatted.replace(/^[-*]\s+/, "")}</li>`;
         } else {
           if (inList) { html += "</ul>"; inList = false; }
           if (trimmed) html += `<p>${formatted}</p>`;
