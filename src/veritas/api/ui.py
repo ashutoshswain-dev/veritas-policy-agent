@@ -388,7 +388,7 @@ UNDERWRITER_WORKBENCH_HTML = r"""<!DOCTYPE html>
       {
         cat: "Claim Adjudication",
         text:
-          "Adjudicate hospitalization claim for MEM-1001 on 2026-06-15 "
+          "Adjudicate hospitalization claim for MEM-1001 on 2026-06-15 " +
           "for INR 80000 with 2 room days at INR 7000/day",
       },
       {
