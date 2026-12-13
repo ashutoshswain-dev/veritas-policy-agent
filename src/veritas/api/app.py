@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import time
 import uuid
 from collections.abc import AsyncIterator, Iterator
@@ -164,6 +165,16 @@ def create_app(
         Path(audit_db_path) if audit_db_path is not None else base_dir / "audit.db"
     )
     audit = AuditLedger(resolved_audit_path)
+    _locks_guard = threading.Lock()
+    _thread_locks: dict[str, threading.Lock] = {}
+
+    def _get_thread_lock(tid: str) -> threading.Lock:
+        with _locks_guard:
+            lock = _thread_locks.get(tid)
+            if lock is None:
+                lock = threading.Lock()
+                _thread_locks[tid] = lock
+            return lock
 
     graph = build_policy_agent_graph(
         retriever=retriever,
@@ -529,80 +540,82 @@ def create_app(
     ) -> QueryResponse:
         req_id = getattr(request.state, "request_id", _resolve_request_id(request))
         cache_key = f"{thread_id}:{idempotency_key}" if idempotency_key else None
-        if cache_key:
-            cached_json = audit.get_idempotent_response(cache_key)
-            if cached_json is not None:
-                return QueryResponse.model_validate_json(cached_json)
 
-        config = {"configurable": {"thread_id": thread_id}}
-        snapshot = graph.get_state(config)
-        if not snapshot.values:
-            raise HTTPException(status_code=404, detail=f"Thread '{thread_id}' not found.")
-        if "human_review" not in snapshot.next:
-            raise HTTPException(
-                status_code=409,
-                detail=f"Thread '{thread_id}' is not awaiting human approval.",
+        with _get_thread_lock(thread_id):
+            if cache_key:
+                cached_json = audit.get_idempotent_response(cache_key)
+                if cached_json is not None:
+                    return QueryResponse.model_validate_json(cached_json)
+
+            config = {"configurable": {"thread_id": thread_id}}
+            snapshot = graph.get_state(config)
+            if not snapshot.values:
+                raise HTTPException(status_code=404, detail=f"Thread '{thread_id}' not found.")
+            if "human_review" not in snapshot.next:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"Thread '{thread_id}' is not awaiting human approval.",
+                )
+
+            t0 = time.perf_counter()
+            result = graph.invoke(
+                Command(
+                    resume={
+                        "approved": req.approved,
+                        "reviewer": req.reviewer,
+                        "notes": req.notes,
+                    }
+                ),
+                config=config,
             )
+            elapsed = time.perf_counter() - t0
+            latency_ms = round(elapsed * 1000.0, 2)
+            final_answer = result.get("final_answer")
 
-        t0 = time.perf_counter()
-        result = graph.invoke(
-            Command(
-                resume={
+            metrics.observe_duration(elapsed)
+            metrics.inc("veritas_requests_total", endpoint="/v1/threads/approve", status="200")
+
+            audit.append_event(
+                thread_id=thread_id,
+                request_id=req_id,
+                actor_key_id=principal.key_id,
+                actor_role=principal.role,
+                event_type="HUMAN_REVIEW_DECIDED",
+                payload={
                     "approved": req.approved,
                     "reviewer": req.reviewer,
-                    "notes": req.notes,
-                }
-            ),
-            config=config,
-        )
-        elapsed = time.perf_counter() - t0
-        latency_ms = round(elapsed * 1000.0, 2)
-        final_answer = result.get("final_answer")
+                    "notes": redact_pii(req.notes),
+                    "approved_payout_inr": (
+                        final_answer.approved_payout_inr if final_answer else None
+                    ),
+                    "human_review_status": (
+                        final_answer.human_review_status if final_answer else None
+                    ),
+                },
+            )
 
-        metrics.observe_duration(elapsed)
-        metrics.inc("veritas_requests_total", endpoint="/v1/threads/approve", status="200")
-
-        audit.append_event(
-            thread_id=thread_id,
-            request_id=req_id,
-            actor_key_id=principal.key_id,
-            actor_role=principal.role,
-            event_type="HUMAN_REVIEW_DECIDED",
-            payload={
-                "approved": req.approved,
-                "reviewer": req.reviewer,
-                "notes": redact_pii(req.notes),
-                "approved_payout_inr": (
-                    final_answer.approved_payout_inr if final_answer else None
-                ),
-                "human_review_status": (
-                    final_answer.human_review_status if final_answer else None
-                ),
-            },
-        )
-
-        log_event(
-            logger,
-            "human_review_resumed",
-            request_id=req_id,
-            thread_id=thread_id,
-            actor_role=principal.role,
-            approved=req.approved,
-            reviewer=req.reviewer,
-            latency_ms=latency_ms,
-        )
-        response = QueryResponse(
-            thread_id=thread_id,
-            request_id=req_id,
-            status="COMPLETED",
-            trace=result.get("trace", []),
-            final_answer=final_answer,
-            interrupt_payload=None,
-            latency_ms=latency_ms,
-        )
-        if cache_key:
-            audit.save_idempotent_response(cache_key, response.model_dump_json())
-        return response
+            log_event(
+                logger,
+                "human_review_resumed",
+                request_id=req_id,
+                thread_id=thread_id,
+                actor_role=principal.role,
+                approved=req.approved,
+                reviewer=req.reviewer,
+                latency_ms=latency_ms,
+            )
+            response = QueryResponse(
+                thread_id=thread_id,
+                request_id=req_id,
+                status="COMPLETED",
+                trace=result.get("trace", []),
+                final_answer=final_answer,
+                interrupt_payload=None,
+                latency_ms=latency_ms,
+            )
+            if cache_key:
+                audit.save_idempotent_response(cache_key, response.model_dump_json())
+            return response
 
     @api.get("/v1/audit/{thread_id}", response_model=AuditTrailResponse)
     def get_audit_trail(

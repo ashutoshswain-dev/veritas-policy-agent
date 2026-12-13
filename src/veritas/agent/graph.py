@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from langgraph.checkpoint.memory import MemorySaver
+from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
@@ -19,13 +20,26 @@ from veritas.tools.mcp_client import MCPToolRunner
 from veritas.tools.mcp_server import create_mcp_server
 from veritas.tools.models import PayoutCalculationRequest
 
+_ALLOWED_MSGPACK_MODULES = [
+    ("veritas.agent.state", "RouteDecision"),
+    ("veritas.agent.state", "Citation"),
+    ("veritas.agent.state", "FinalAnswer"),
+    ("veritas.ingestion.models", "PolicyChunk"),
+    ("veritas.tools.models", "MemberPolicyRecord"),
+    ("veritas.tools.models", "PayoutBreakdown"),
+]
+
+
+def _create_checkpoint_serde() -> JsonPlusSerializer:
+    return JsonPlusSerializer(allowed_msgpack_modules=_ALLOWED_MSGPACK_MODULES)
+
 
 def create_sqlite_checkpointer(db_path: Path | str) -> tuple[SqliteSaver, sqlite3.Connection]:
     """Create and initialize a persistent SQLite checkpointer for LangGraph threads."""
     path = Path(db_path)
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(path), check_same_thread=False)
-    saver = SqliteSaver(conn)
+    saver = SqliteSaver(conn, serde=_create_checkpoint_serde())
     saver.setup()
     return saver, conn
 
@@ -327,4 +341,6 @@ def build_policy_agent_graph(
     builder.add_edge("human_review", END)
     builder.add_edge("abstain", END)
 
-    return builder.compile(checkpointer=checkpointer or MemorySaver())
+    return builder.compile(
+        checkpointer=checkpointer or MemorySaver(serde=_create_checkpoint_serde())
+    )
