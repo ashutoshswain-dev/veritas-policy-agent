@@ -576,7 +576,11 @@ def create_app(
         prior_conversations = _get_prior_conversations_context(thread_id)
 
         result = graph.invoke(
-            {"query": sanitized_query, "prior_conversations": prior_conversations},
+            {
+                "query": sanitized_query,
+                "prior_conversations": prior_conversations,
+                "quoted_turn": req.quoted_turn,
+            },
             config=config,
         )
         interrupt_payload = _extract_interrupt_payload(result.get("__interrupt__"))
@@ -662,7 +666,11 @@ def create_app(
             interrupt_payload: dict[str, Any] | None = None
 
             for update in graph.stream(
-                {"query": sanitized_query, "prior_conversations": prior_conversations},
+                {
+                    "query": sanitized_query,
+                    "prior_conversations": prior_conversations,
+                    "quoted_turn": req.quoted_turn,
+                },
                 config=config,
                 stream_mode="updates",
             ):

@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 import re
 from datetime import date
-from typing import Protocol
+from typing import Any, Protocol
 
 from veritas.agent.state import Citation, FinalAnswer, RelevanceGrade, RouteDecision
 from veritas.ingestion.models import PolicyChunk
@@ -465,49 +465,223 @@ Grounding & Citations:
 """
 
 
+_BACKREF_CUES = (
+    "as you said",
+    "you mentioned",
+    "earlier you",
+    "go back to",
+    "going back to",
+    "from turn",
+    "about the",
+    "previous answer",
+    "that calculation",
+    "earlier answer",
+    "back to what",
+)
+_TURN_REF_RE = re.compile(r"\bturn\s*#?\s*(\d+)\b", re.IGNORECASE)
+
+
+def _pair_turns(history: list[dict[str, str]]) -> list[dict[str, Any]]:
+    """Group sequential user/assistant messages into 1-indexed turns."""
+    turns: list[dict[str, Any]] = []
+    idx = 0
+    turn_num = 1
+    while idx < len(history):
+        msg = history[idx]
+        if not msg.get("content"):
+            idx += 1
+            continue
+        if msg.get("role") == "user":
+            user_msg = msg
+            asst_msg = None
+            if idx + 1 < len(history) and history[idx + 1].get("role") == "assistant":
+                asst_msg = history[idx + 1]
+                idx += 2
+            else:
+                idx += 1
+            turns.append(
+                {"turn_index": turn_num, "user": user_msg, "assistant": asst_msg}
+            )
+            turn_num += 1
+        else:
+            turns.append({"turn_index": turn_num, "user": None, "assistant": msg})
+            turn_num += 1
+            idx += 1
+    return turns
+
+
+def _extract_anchored_turns(
+    history: list[dict[str, str]],
+    current_query: str | None = None,
+    quoted_turn: dict[str, Any] | None = None,
+    recent_window: int = 10,
+    max_anchored: int = 3,
+) -> list[dict[str, Any]]:
+    """Pin explicitly quoted turns and older turns matching back-reference cues."""
+    turns = _pair_turns(history)
+    if not turns:
+        return []
+
+    pinned: list[dict[str, Any]] = []
+    seen_indices: set[int] = set()
+
+    if quoted_turn:
+        target_idx = quoted_turn.get("turn_index")
+        excerpt = str(quoted_turn.get("excerpt", "")).strip().lower()
+        for t in turns:
+            if target_idx is not None and t["turn_index"] == int(target_idx):
+                pinned.append(t)
+                seen_indices.add(t["turn_index"])
+                break
+            asst_text = (t["assistant"] or {}).get("content", "").lower()
+            if excerpt and excerpt in asst_text:
+                pinned.append(t)
+                seen_indices.add(t["turn_index"])
+                break
+
+    if current_query:
+        lower_q = current_query.lower()
+        explicit_refs = {int(m.group(1)) for m in _TURN_REF_RE.finditer(current_query)}
+        has_backref = bool(explicit_refs) or any(cue in lower_q for cue in _BACKREF_CUES)
+
+        if has_backref:
+            keep_recent = min(recent_window, max(4, len(history) - 2))
+            cutoff_msg_count = max(0, len(history) - keep_recent)
+            # Determine which turns are older than recent_window
+            older_turns: list[dict[str, Any]] = []
+            msg_counter = 0
+            for t in turns:
+                step = (1 if t["user"] else 0) + (1 if t["assistant"] else 0)
+                if msg_counter + step <= cutoff_msg_count or t["turn_index"] in explicit_refs:
+                    older_turns.append(t)
+                msg_counter += step
+
+            q_terms = {
+                tok
+                for tok in tokenize_policy_text(current_query)
+                if tok not in _STOPWORDS and len(tok) > 1
+            }
+            q_nums = set(re.findall(r"\b\d[\d,]*(?:\.\d+)?\b", current_query))
+            scored: list[tuple[int, dict[str, Any]]] = []
+            for t in older_turns:
+                if t["turn_index"] in seen_indices:
+                    continue
+                combined_t = " ".join(
+                    [
+                        (t["user"] or {}).get("content", ""),
+                        (t["assistant"] or {}).get("content", ""),
+                    ]
+                )
+                score = 100 if t["turn_index"] in explicit_refs else 0
+                t_terms = set(tokenize_policy_text(combined_t))
+                score += len(q_terms & t_terms) * 2
+                t_nums = set(re.findall(r"\b\d[\d,]*(?:\.\d+)?\b", combined_t))
+                score += len(q_nums & t_nums) * 5
+                if score > 0:
+                    scored.append((score, t))
+
+            scored.sort(key=lambda item: (-item[0], -item[1]["turn_index"]))
+            for _, t in scored[: max(0, max_anchored - len(pinned))]:
+                pinned.append(t)
+                seen_indices.add(t["turn_index"])
+
+    return pinned
+
+
 def format_prolonged_history(
     history: list[dict[str, str]] | None,
     recent_window: int = 10,
     summarize_threshold: int = 8,
     max_chars_per_msg: int = 550,
+    current_query: str | None = None,
+    quoted_turn: dict[str, Any] | None = None,
 ) -> str:
-    """Format prolonged thread history with a rolling summary of earlier turns + recent window."""
+    """Format prolonged thread history with turn numbers, anchored turns, and rolling summary."""
     if not history:
         return ""
     valid = [m for m in history if m.get("content")]
     if not valid:
         return ""
+
+    turns = _pair_turns(valid)
+    anchored = _extract_anchored_turns(
+        valid,
+        current_query=current_query,
+        quoted_turn=quoted_turn,
+        recent_window=recent_window,
+    )
+
+    sections: list[str] = []
+    if anchored:
+        pin_lines = ["PINNED REFERENCED TURN(S):"]
+        for t in anchored:
+            t_idx = t["turn_index"]
+            if t["user"]:
+                pin_lines.append(f"[Turn {t_idx}] user: {t['user']['content'][:600]}")
+            if t["assistant"]:
+                pin_lines.append(
+                    f"[Turn {t_idx}] assistant: {t['assistant']['content'][:1200]}"
+                )
+        sections.append("\n".join(pin_lines))
+
     if len(valid) <= summarize_threshold:
-        return "\n".join(
-            f"{m.get('role', 'user')}: {m.get('content', '')[:max_chars_per_msg]}"
-            for m in valid
-        )
+        lines: list[str] = []
+        for t in turns:
+            t_idx = t["turn_index"]
+            if t["user"]:
+                lines.append(f"[Turn {t_idx}] user: {t['user']['content'][:max_chars_per_msg]}")
+            if t["assistant"]:
+                lines.append(
+                    f"[Turn {t_idx}] assistant: {t['assistant']['content'][:max_chars_per_msg]}"
+                )
+        sections.append("\n".join(lines))
+        return "\n\n".join(sections)
 
     keep_recent = min(recent_window, max(4, len(valid) - 2))
-    earlier = valid[:-keep_recent]
-    recent = valid[-keep_recent:]
-
-    all_earlier_text = " ".join(m.get("content", "") for m in earlier)
+    earlier_msgs = valid[:-keep_recent]
+    all_earlier_text = " ".join(m.get("content", "") for m in earlier_msgs)
     policies = sorted(set(m.upper() for m in _POLICY_RE.findall(all_earlier_text)))
     members = sorted(set(m.upper() for m in _MEMBER_RE.findall(all_earlier_text)))
-    turn_notes: list[str] = []
-    for m in earlier[-8:]:
-        role = m.get("role", "user")
-        snippet = " ".join(m.get("content", "").split())[:140]
-        turn_notes.append(f"  - {role}: {snippet}")
 
-    summary_lines = [f"Rolling summary of earlier turns ({len(earlier)} messages):"]
+    summary_lines = [f"Rolling summary of earlier turns ({len(earlier_msgs)} messages):"]
     if policies:
         summary_lines.append(f"  - Active policy codes discussed: {', '.join(policies)}")
     if members:
         summary_lines.append(f"  - Member IDs discussed: {', '.join(members)}")
-    summary_lines.extend(turn_notes)
 
-    recent_lines = [
-        f"{m.get('role', 'user')}: {m.get('content', '')[:max_chars_per_msg]}"
-        for m in recent
-    ]
-    return "\n".join(summary_lines) + "\n\nRecent turns:\n" + "\n".join(recent_lines)
+    # Map turn index to earlier messages
+    msg_pos = 0
+    earlier_limit = len(earlier_msgs)
+    recent_turn_lines: list[str] = []
+    for t in turns:
+        t_idx = t["turn_index"]
+        u = t["user"]
+        a = t["assistant"]
+        step = (1 if u else 0) + (1 if a else 0)
+        if msg_pos + step <= earlier_limit:
+            if u:
+                summary_lines.append(
+                    f"  - [Turn {t_idx}] user: {' '.join(u['content'].split())[:130]}"
+                )
+            if a:
+                summary_lines.append(
+                    f"  - [Turn {t_idx}] assistant: {' '.join(a['content'].split())[:130]}"
+                )
+        else:
+            if u:
+                recent_turn_lines.append(
+                    f"[Turn {t_idx}] user: {u['content'][:max_chars_per_msg]}"
+                )
+            if a:
+                recent_turn_lines.append(
+                    f"[Turn {t_idx}] assistant: {a['content'][:max_chars_per_msg]}"
+                )
+        msg_pos += step
+
+    sections.append("\n".join(summary_lines))
+    if recent_turn_lines:
+        sections.append("Recent turns:\n" + "\n".join(recent_turn_lines))
+    return "\n\n".join(sections)
 
 
 def format_prior_conversations(prior_conversations: list[dict[str, str]] | None) -> str:
@@ -558,8 +732,15 @@ class GeminiAgentLLM:
         query: str,
         history: list[dict[str, str]] | None = None,
         prior_conversations: list[dict[str, str]] | None = None,
+        quoted_turn: dict[str, Any] | None = None,
     ) -> RouteDecision:
-        hist_block = format_prolonged_history(history, recent_window=10, summarize_threshold=8)
+        hist_block = format_prolonged_history(
+            history,
+            recent_window=10,
+            summarize_threshold=8,
+            current_query=query,
+            quoted_turn=quoted_turn,
+        )
         prior_block = format_prior_conversations(prior_conversations)
         ctx = f"Conversation history:\n{hist_block}\n\n" if hist_block else ""
         if prior_block:
@@ -603,12 +784,19 @@ class GeminiAgentLLM:
         query: str,
         history: list[dict[str, str]] | None = None,
         prior_conversations: list[dict[str, str]] | None = None,
+        quoted_turn: dict[str, Any] | None = None,
     ) -> str:
-        if not history and not prior_conversations:
+        if not history and not prior_conversations and not quoted_turn:
             return query
         from google.genai import types
 
-        hist_block = format_prolonged_history(history, recent_window=8, summarize_threshold=8)
+        hist_block = format_prolonged_history(
+            history,
+            recent_window=8,
+            summarize_threshold=8,
+            current_query=query,
+            quoted_turn=quoted_turn,
+        )
         prior_block = format_prior_conversations(prior_conversations)
         ctx = f"Conversation history:\n{hist_block}\n\n" if hist_block else ""
         if prior_block:
@@ -649,9 +837,16 @@ class GeminiAgentLLM:
         history: list[dict[str, str]] | None = None,
         available_policies: list[str] | None = None,
         prior_conversations: list[dict[str, str]] | None = None,
+        quoted_turn: dict[str, Any] | None = None,
     ) -> FinalAnswer:
         policies_str = ", ".join(available_policies or []) or "POL-204, POL-309, POL-401, POL-502"
-        hist_block = format_prolonged_history(history, recent_window=10, summarize_threshold=8)
+        hist_block = format_prolonged_history(
+            history,
+            recent_window=10,
+            summarize_threshold=8,
+            current_query=query,
+            quoted_turn=quoted_turn,
+        )
         prior_block = format_prior_conversations(prior_conversations)
         hist_section = f"Conversation history:\n{hist_block}\n\n" if hist_block else ""
         if prior_block:
@@ -678,12 +873,19 @@ class GeminiAgentLLM:
         payout: PayoutBreakdown | None,
         history: list[dict[str, str]] | None = None,
         prior_conversations: list[dict[str, str]] | None = None,
+        quoted_turn: dict[str, Any] | None = None,
     ) -> FinalAnswer:
         context = "\n\n".join(
             f"[{c.chunk_id}] ({c.doc_id} | {c.section_path}): {c.raw_text}" for c in chunks
         )
         payout_json = payout.model_dump_json(indent=2) if payout else "None"
-        hist_block = format_prolonged_history(history, recent_window=10, summarize_threshold=8)
+        hist_block = format_prolonged_history(
+            history,
+            recent_window=10,
+            summarize_threshold=8,
+            current_query=query,
+            quoted_turn=quoted_turn,
+        )
         prior_block = format_prior_conversations(prior_conversations)
         hist_section = f"Conversation history:\n{hist_block}\n\n" if hist_block else ""
         if prior_block:

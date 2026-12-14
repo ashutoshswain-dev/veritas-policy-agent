@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Literal, TypedDict
+from typing import Any, Literal, TypedDict
 
 from pydantic import BaseModel, Field
 
@@ -74,6 +74,7 @@ class AgentState(TypedDict, total=False):
     query: str
     messages: list[dict[str, str]]
     prior_conversations: list[dict[str, str]]
+    quoted_turn: dict[str, Any] | None
     active_query: str
     route: RouteDecision | None
     retrieved_chunks: list[PolicyChunk]

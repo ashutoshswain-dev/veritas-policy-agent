@@ -73,28 +73,51 @@ def build_policy_agent_graph(
         query = state["query"]
         prior_messages = list(state.get("messages", []))
         prior_convs = list(state.get("prior_conversations", []))
+        quoted_turn = state.get("quoted_turn")
         try:
             route = llm.route_query(
-                query, history=prior_messages, prior_conversations=prior_convs
+                query,
+                history=prior_messages,
+                prior_conversations=prior_convs,
+                quoted_turn=quoted_turn,
             )
         except TypeError:
             try:
-                route = llm.route_query(query, history=prior_messages)
+                route = llm.route_query(
+                    query, history=prior_messages, prior_conversations=prior_convs
+                )
             except TypeError:
-                route = llm.route_query(query)
+                try:
+                    route = llm.route_query(query, history=prior_messages)
+                except TypeError:
+                    route = llm.route_query(query)
         active_query = query
-        if (prior_messages or prior_convs) and route.intent in ("policy_qa", "compare"):
+        if (prior_messages or prior_convs or quoted_turn) and route.intent in (
+            "policy_qa",
+            "compare",
+        ):
             rewrite_fn = getattr(llm, "rewrite_followup_query", None)
             if callable(rewrite_fn):
                 try:
                     active_query = (
                         rewrite_fn(
-                            query, history=prior_messages, prior_conversations=prior_convs
+                            query,
+                            history=prior_messages,
+                            prior_conversations=prior_convs,
+                            quoted_turn=quoted_turn,
                         )
                         or query
                     )
                 except TypeError:
-                    active_query = rewrite_fn(query, history=prior_messages) or query
+                    try:
+                        active_query = (
+                            rewrite_fn(
+                                query, history=prior_messages, prior_conversations=prior_convs
+                            )
+                            or query
+                        )
+                    except TypeError:
+                        active_query = rewrite_fn(query, history=prior_messages) or query
         updated_messages = prior_messages + [{"role": "user", "content": query}]
         trace = list(state.get("trace", [])) + ["router"]
         return {
@@ -123,6 +146,7 @@ def build_policy_agent_graph(
         query = state["query"]
         prior_history = list(state.get("messages", []))[:-1]
         prior_convs = list(state.get("prior_conversations", []))
+        quoted_turn = state.get("quoted_turn")
         available_policies = sorted({c.doc_id for c in retriever.chunks})
         chat_fn = getattr(llm, "chat_general", None)
         if callable(chat_fn):
@@ -132,13 +156,22 @@ def build_policy_agent_graph(
                     history=prior_history,
                     available_policies=available_policies,
                     prior_conversations=prior_convs,
+                    quoted_turn=quoted_turn,
                 )
             except TypeError:
-                reply = chat_fn(
-                    query,
-                    history=prior_history,
-                    available_policies=available_policies,
-                )
+                try:
+                    reply = chat_fn(
+                        query,
+                        history=prior_history,
+                        available_policies=available_policies,
+                        prior_conversations=prior_convs,
+                    )
+                except TypeError:
+                    reply = chat_fn(
+                        query,
+                        history=prior_history,
+                        available_policies=available_policies,
+                    )
         else:
             reply = llm.synthesize_answer(query=query, chunks=[], payout=None)
         messages = list(state.get("messages", [])) + [
@@ -331,6 +364,7 @@ def build_policy_agent_graph(
         critic_findings: list[CriticFinding] = list(state.get("critic_findings", []))
         prior_history = list(state.get("messages", []))[:-1]
         prior_convs = list(state.get("prior_conversations", []))
+        quoted_turn = state.get("quoted_turn")
         try:
             draft = llm.synthesize_answer(
                 query=state["query"],
@@ -338,6 +372,7 @@ def build_policy_agent_graph(
                 payout=payout,
                 history=prior_history,
                 prior_conversations=prior_convs,
+                quoted_turn=quoted_turn,
             )
         except TypeError:
             try:
@@ -346,13 +381,22 @@ def build_policy_agent_graph(
                     chunks=chunks,
                     payout=payout,
                     history=prior_history,
+                    prior_conversations=prior_convs,
                 )
             except TypeError:
-                draft = llm.synthesize_answer(
-                    query=state["query"],
-                    chunks=chunks,
-                    payout=payout,
-                )
+                try:
+                    draft = llm.synthesize_answer(
+                        query=state["query"],
+                        chunks=chunks,
+                        payout=payout,
+                        history=prior_history,
+                    )
+                except TypeError:
+                    draft = llm.synthesize_answer(
+                        query=state["query"],
+                        chunks=chunks,
+                        payout=payout,
+                    )
 
         valid_chunk_ids = {c.chunk_id for c in chunks}
         verified_citations = [c for c in draft.citations if c.chunk_id in valid_chunk_ids]

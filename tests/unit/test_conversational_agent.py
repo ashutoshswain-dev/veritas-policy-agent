@@ -324,3 +324,104 @@ def test_prolonged_history_compaction_and_cross_thread_recall(
         )
         assert r2.status_code == 200
         assert any("thr-first" in p for p in captured_router_prompts)
+
+
+def test_turn_anchored_memory_pins_backref_and_explicit_quoted_turn(
+    monkeypatch, tmp_path: Path
+) -> None:
+    history: list[dict[str, str]] = []
+    for t in range(1, 13):
+        history.append({"role": "user", "content": f"Question {t} about POL-204."})
+        if t == 2:
+            history.append(
+                {
+                    "role": "assistant",
+                    "content": (
+                        "Turn 2 exact calculation: payable amount is INR 42,500 [POL-204::0001]."
+                    ),
+                }
+            )
+        else:
+            history.append(
+                {"role": "assistant", "content": f"Answer {t} about standard room rent."}
+            )
+
+    anchored = format_prolonged_history(
+        history,
+        recent_window=10,
+        summarize_threshold=8,
+        current_query="As you said earlier about INR 42,500—what if the stay was 5 days?",
+    )
+    assert "PINNED REFERENCED TURN(S):" in anchored
+    assert "[Turn 2] assistant: Turn 2 exact calculation: payable amount is INR 42,500" in anchored
+    assert "[Turn 12] assistant:" in anchored
+
+    captured_synth_prompts: list[str] = []
+
+    class _FakeModels:
+        def generate_content(self, model: str, contents: str, config=None):
+            if "compliance router" in contents:
+                return SimpleNamespace(
+                    text=RouteDecision(intent="policy_qa", policy_code="POL-204").model_dump_json()
+                )
+            if "Evaluate whether" in contents:
+                return SimpleNamespace(
+                    text=RelevanceGrade(is_relevant=True, reasoning="ok").model_dump_json()
+                )
+            if "Rewrite the user's" in contents:
+                return SimpleNamespace(text="POL-204 room rent calculation")
+            captured_synth_prompts.append(contents)
+            return SimpleNamespace(
+                text=FinalAnswer(
+                    answer="Based on Turn 1, here is the updated breakdown [POL-204::0001].",
+                    citations=[],
+                    abstained=False,
+                ).model_dump_json()
+            )
+
+    class _FakeClient:
+        def __init__(self, api_key: str) -> None:
+            self.models = _FakeModels()
+
+    import google.genai as genai
+
+    monkeypatch.setattr(genai, "Client", _FakeClient)
+    gemini = GeminiAgentLLM(api_key="test-key")
+    api = create_app(
+        policies_dir=Path("data/policies"),
+        db_path=tmp_path / "claims.db",
+        checkpoint_db_path=tmp_path / "checkpoints.db",
+        embedder=DeterministicHashEmbedder(),
+        llm=gemini,
+    )
+    headers = {"X-API-Key": "clk_claimant_demo_key"}
+    with TestClient(api) as client:
+        r1 = client.post(
+            "/v1/query",
+            headers=headers,
+            json={"query": "What is POL-204 room rent limit?", "thread_id": "thr-quote"},
+        )
+        assert r1.status_code == 200
+
+        r2 = client.post(
+            "/v1/query",
+            headers=headers,
+            json={
+                "query": "What if it's an ICU stay?",
+                "thread_id": "thr-quote",
+                "quoted_turn": {"turn_index": 1, "excerpt": "Based on Turn 1"},
+            },
+        )
+        assert r2.status_code == 200
+
+        r3 = client.post(
+            "/v1/query/stream",
+            headers=headers,
+            json={
+                "query": "Break down the ICU limit",
+                "thread_id": "thr-quote",
+                "quoted_turn": {"turn_index": 1, "excerpt": "Based on Turn 1"},
+            },
+        )
+        assert r3.status_code == 200
+        assert any("PINNED REFERENCED TURN(S):" in p for p in captured_synth_prompts)

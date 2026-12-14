@@ -4,7 +4,7 @@ import random
 import threading
 import time
 from collections.abc import Callable
-from typing import TypeVar
+from typing import Any, TypeVar
 
 from veritas.agent.llm import AgentLLM, DeterministicRuleLLM
 from veritas.agent.state import FinalAnswer, RelevanceGrade, RouteDecision
@@ -91,17 +91,26 @@ class ResilientAgentLLM:
         query: str,
         history: list[dict[str, str]] | None = None,
         prior_conversations: list[dict[str, str]] | None = None,
+        quoted_turn: dict[str, Any] | None = None,
     ) -> RouteDecision:
         def _call(llm: AgentLLM) -> RouteDecision:
             try:
                 return llm.route_query(
-                    query, history=history, prior_conversations=prior_conversations
+                    query,
+                    history=history,
+                    prior_conversations=prior_conversations,
+                    quoted_turn=quoted_turn,
                 )
             except TypeError:
                 try:
-                    return llm.route_query(query, history=history)
+                    return llm.route_query(
+                        query, history=history, prior_conversations=prior_conversations
+                    )
                 except TypeError:
-                    return llm.route_query(query)
+                    try:
+                        return llm.route_query(query, history=history)
+                    except TypeError:
+                        return llm.route_query(query)
 
         return self._call_with_resilience("route_query", _call)
 
@@ -115,14 +124,25 @@ class ResilientAgentLLM:
         query: str,
         history: list[dict[str, str]] | None = None,
         prior_conversations: list[dict[str, str]] | None = None,
+        quoted_turn: dict[str, Any] | None = None,
     ) -> str:
         def _call(llm: AgentLLM) -> str:
             fn = getattr(llm, "rewrite_followup_query", None)
             if callable(fn):
                 try:
-                    return fn(query, history=history, prior_conversations=prior_conversations)
+                    return fn(
+                        query,
+                        history=history,
+                        prior_conversations=prior_conversations,
+                        quoted_turn=quoted_turn,
+                    )
                 except TypeError:
-                    return fn(query, history=history)
+                    try:
+                        return fn(
+                            query, history=history, prior_conversations=prior_conversations
+                        )
+                    except TypeError:
+                        return fn(query, history=history)
             return query
 
         return self._call_with_resilience("rewrite_followup_query", _call)
@@ -133,6 +153,7 @@ class ResilientAgentLLM:
         history: list[dict[str, str]] | None = None,
         available_policies: list[str] | None = None,
         prior_conversations: list[dict[str, str]] | None = None,
+        quoted_turn: dict[str, Any] | None = None,
     ) -> FinalAnswer:
         def _call(llm: AgentLLM) -> FinalAnswer:
             fn = getattr(llm, "chat_general", None)
@@ -143,9 +164,18 @@ class ResilientAgentLLM:
                         history=history,
                         available_policies=available_policies,
                         prior_conversations=prior_conversations,
+                        quoted_turn=quoted_turn,
                     )
                 except TypeError:
-                    return fn(query, history=history, available_policies=available_policies)
+                    try:
+                        return fn(
+                            query,
+                            history=history,
+                            available_policies=available_policies,
+                            prior_conversations=prior_conversations,
+                        )
+                    except TypeError:
+                        return fn(query, history=history, available_policies=available_policies)
             return llm.synthesize_answer(query, [], None, history=history)
 
         return self._call_with_resilience("chat_general", _call)
@@ -157,6 +187,7 @@ class ResilientAgentLLM:
         payout: PayoutBreakdown | None,
         history: list[dict[str, str]] | None = None,
         prior_conversations: list[dict[str, str]] | None = None,
+        quoted_turn: dict[str, Any] | None = None,
     ) -> FinalAnswer:
         def _call(llm: AgentLLM) -> FinalAnswer:
             try:
@@ -166,11 +197,21 @@ class ResilientAgentLLM:
                     payout,
                     history=history,
                     prior_conversations=prior_conversations,
+                    quoted_turn=quoted_turn,
                 )
             except TypeError:
                 try:
-                    return llm.synthesize_answer(query, chunks, payout, history=history)
+                    return llm.synthesize_answer(
+                        query,
+                        chunks,
+                        payout,
+                        history=history,
+                        prior_conversations=prior_conversations,
+                    )
                 except TypeError:
-                    return llm.synthesize_answer(query, chunks, payout)
+                    try:
+                        return llm.synthesize_answer(query, chunks, payout, history=history)
+                    except TypeError:
+                        return llm.synthesize_answer(query, chunks, payout)
 
         return self._call_with_resilience("synthesize_answer", _call)

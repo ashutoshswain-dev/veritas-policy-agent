@@ -314,6 +314,57 @@ UNDERWRITER_WORKBENCH_HTML = r"""<!DOCTYPE html>
       cursor: pointer;
     }
     .copy-btn:hover { color: var(--text); border-color: var(--accent); }
+    .turn-badge {
+      background: rgba(148, 163, 184, 0.14);
+      border: 1px solid var(--border);
+      color: var(--muted);
+      padding: 2px 7px;
+      border-radius: 6px;
+      font-size: 11px;
+      font-weight: 600;
+    }
+    .quote-btn {
+      background: transparent;
+      border: 1px solid var(--border);
+      color: #bae6fd;
+      padding: 2px 8px;
+      border-radius: 6px;
+      font-size: 11px;
+      cursor: pointer;
+    }
+    .quote-btn:hover { border-color: var(--accent); background: rgba(56, 189, 248, 0.1); }
+    .quoted-tag {
+      font-size: 11px;
+      color: #bae6fd;
+      background: rgba(56, 189, 248, 0.12);
+      border: 1px solid rgba(56, 189, 248, 0.28);
+      padding: 2px 8px;
+      border-radius: 999px;
+      margin-bottom: 4px;
+    }
+    .quote-banner {
+      display: none;
+      max-width: 820px;
+      margin: 0 auto 8px;
+      padding: 7px 12px;
+      background: rgba(56, 189, 248, 0.1);
+      border: 1px solid rgba(56, 189, 248, 0.35);
+      border-radius: 10px;
+      font-size: 12px;
+      color: #e0f2fe;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .quote-banner.open { display: flex; }
+    .quote-dismiss {
+      background: transparent;
+      border: none;
+      color: var(--muted);
+      cursor: pointer;
+      font-size: 14px;
+      line-height: 1;
+    }
     .followup-row {
       display: flex;
       flex-wrap: wrap;
@@ -509,6 +560,12 @@ UNDERWRITER_WORKBENCH_HTML = r"""<!DOCTYPE html>
     </main>
 
     <footer>
+      <div class="quote-banner" id="quoteBanner">
+        <span id="quoteBannerText"></span>
+        <button class="quote-dismiss" type="button" onclick="clearQuotedTurn()" title="Dismiss">
+          ×
+        </button>
+      </div>
       <div class="composer">
         <textarea
           id="queryInput"
@@ -864,14 +921,33 @@ UNDERWRITER_WORKBENCH_HTML = r"""<!DOCTYPE html>
         renderWelcome();
         return;
       }
+      let asstTurn = 0;
       thread.turns.forEach((turn) => {
         if (turn.role === "user") {
-          appendUserBubble(turn.text);
+          appendUserBubble(turn.text, turn.quotedTurn || null);
         } else {
-          const target = createAssistantPlaceholder();
+          asstTurn += 1;
+          const target = createAssistantPlaceholder(asstTurn);
           renderResponse(target, turn.payload, false);
         }
       });
+    }
+
+    let pendingQuotedTurn = null;
+    function setQuotedTurn(turnIndex, excerpt) {
+      pendingQuotedTurn = { turn_index: turnIndex, excerpt };
+      const banner = document.getElementById("quoteBanner");
+      const txt = document.getElementById("quoteBannerText");
+      if (banner && txt) {
+        txt.textContent = `Replying to Turn #${turnIndex}: "${excerpt}"`;
+        banner.classList.add("open");
+      }
+      queryInput.focus();
+    }
+    function clearQuotedTurn() {
+      pendingQuotedTurn = null;
+      const banner = document.getElementById("quoteBanner");
+      if (banner) banner.classList.remove("open");
     }
 
     function scrollToBottom() { scrollArea.scrollTop = scrollArea.scrollHeight; }
@@ -883,11 +959,17 @@ UNDERWRITER_WORKBENCH_HTML = r"""<!DOCTYPE html>
       }
     }
 
-    function appendUserBubble(text) {
+    function appendUserBubble(text, quotedTurn = null) {
       const welcome = chatWrap.querySelector(".welcome");
       if (welcome) welcome.remove();
       const wrap = document.createElement("div");
       wrap.className = "msg user";
+      if (quotedTurn && quotedTurn.turn_index) {
+        const qt = document.createElement("span");
+        qt.className = "quoted-tag";
+        qt.textContent = `↪ Quoted Turn #${quotedTurn.turn_index}`;
+        wrap.appendChild(qt);
+      }
       const bubble = document.createElement("div");
       bubble.className = "bubble";
       bubble.textContent = text;
@@ -896,7 +978,8 @@ UNDERWRITER_WORKBENCH_HTML = r"""<!DOCTYPE html>
       scrollToBottom();
     }
 
-    function createAssistantPlaceholder() {
+    function createAssistantPlaceholder(explicitTurn = null) {
+      const turnNum = explicitTurn || (chatWrap.querySelectorAll(".msg.assistant").length + 1);
       const wrap = document.createElement("div");
       wrap.className = "msg assistant";
       const bubble = document.createElement("div");
@@ -908,7 +991,7 @@ UNDERWRITER_WORKBENCH_HTML = r"""<!DOCTYPE html>
       wrap.appendChild(meta);
       chatWrap.appendChild(wrap);
       scrollToBottom();
-      return { wrap, bubble, meta };
+      return { wrap, bubble, meta, turnNum };
     }
 
     function recordAssistantTurn(payload) {
@@ -928,6 +1011,10 @@ UNDERWRITER_WORKBENCH_HTML = r"""<!DOCTYPE html>
       target.bubble.innerHTML = renderMarkdown(text);
 
       target.meta.innerHTML = "";
+      const turnBadge = document.createElement("span");
+      turnBadge.className = "turn-badge";
+      turnBadge.textContent = `Turn #${target.turnNum || 1}`;
+      target.meta.appendChild(turnBadge);
       if (fa && Array.isArray(fa.citations)) {
         fa.citations.forEach((c) => {
           const pill = document.createElement("span");
@@ -968,6 +1055,16 @@ UNDERWRITER_WORKBENCH_HTML = r"""<!DOCTYPE html>
         } catch {}
       };
       target.meta.appendChild(copyBtn);
+
+      const quoteBtn = document.createElement("button");
+      quoteBtn.className = "quote-btn";
+      quoteBtn.type = "button";
+      quoteBtn.textContent = "Quote / Cross-Question";
+      quoteBtn.onclick = () => {
+        const cleanExcerpt = text.replace(/\s+/g, " ").trim().slice(0, 110);
+        setQuotedTurn(target.turnNum || 1, cleanExcerpt);
+      };
+      target.meta.appendChild(quoteBtn);
 
       const existingFollowups = target.wrap.querySelector(".followup-row");
       if (existingFollowups) existingFollowups.remove();
@@ -1027,6 +1124,8 @@ UNDERWRITER_WORKBENCH_HTML = r"""<!DOCTYPE html>
     async function sendMessage() {
       const q = queryInput.value.trim();
       if (!q) return;
+      const qt = pendingQuotedTurn;
+      clearQuotedTurn();
       queryInput.value = "";
       sendBtn.disabled = true;
 
@@ -1035,10 +1134,10 @@ UNDERWRITER_WORKBENCH_HTML = r"""<!DOCTYPE html>
         threads.unshift({ id: activeThreadId, title: q.slice(0, 42), turns: [] });
       }
       const thread = threads.find((t) => t.id === activeThreadId);
-      thread.turns.push({ role: "user", text: q });
+      thread.turns.push({ role: "user", text: q, quotedTurn: qt });
       saveThreads();
 
-      appendUserBubble(q);
+      appendUserBubble(q, qt);
       const target = createAssistantPlaceholder();
 
       try {
@@ -1048,7 +1147,7 @@ UNDERWRITER_WORKBENCH_HTML = r"""<!DOCTYPE html>
             "Content-Type": "application/json",
             "X-API-Key": document.getElementById("roleKey").value,
           },
-          body: JSON.stringify({ query: q, thread_id: activeThreadId }),
+          body: JSON.stringify({ query: q, thread_id: activeThreadId, quoted_turn: qt }),
         });
 
         if (!res.ok) {

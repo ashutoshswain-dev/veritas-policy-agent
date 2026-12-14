@@ -29,6 +29,10 @@ class QueryRequest(BaseModel):
         default=None,
         description="Optional thread ID for persistent LangGraph checkpointing",
     )
+    quoted_turn: dict[str, Any] | None = Field(
+        default=None,
+        description="Optional quoted turn metadata (e.g. {'turn_index': 2, 'excerpt': '...'})",
+    )
 
 
 class PolicyIngestRequest(BaseModel):
