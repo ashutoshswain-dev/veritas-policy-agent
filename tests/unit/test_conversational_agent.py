@@ -1,0 +1,144 @@
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+
+from veritas.agent.graph import build_policy_agent_graph
+from veritas.agent.llm import DeterministicRuleLLM, GeminiAgentLLM
+from veritas.agent.resilience import ResilientAgentLLM
+from veritas.agent.state import FinalAnswer
+from veritas.ingestion.models import PolicyChunk
+from veritas.retrieval.embedder import DeterministicHashEmbedder
+from veritas.retrieval.hybrid import HybridRetriever
+from veritas.tools.db import PolicyDatabase
+
+
+def _make_chunks() -> list[PolicyChunk]:
+    chunks = [
+        PolicyChunk(
+            chunk_id=f"POL-880::{i:04d}",
+            doc_id="POL-880",
+            title="Apex Sovereign Master Policy",
+            section_path=f"Section {i}",
+            raw_text=f"Clause {i}: Apex Sovereign rule {i} with room rent 1.5% and ICU 3%.",
+            text=f"POL-880 Section {i} Clause {i}: Apex Sovereign rule {i} room rent 1.5% ICU 3%.",
+            category="health",
+            word_count=12,
+        )
+        for i in range(1, 16)
+    ]
+    chunks.append(
+        PolicyChunk(
+            chunk_id="POL-204::0001",
+            doc_id="POL-204",
+            title="Veritas Health Shield",
+            section_path="Section 1",
+            raw_text="Veritas Health Shield base limit INR 5,00,000 and 1% room rent.",
+            text="POL-204 Section 1 Veritas Health Shield base limit INR 5,00,000 1% room rent.",
+            category="health",
+            word_count=12,
+        )
+    )
+    return chunks
+
+
+def test_multiturn_coreference_and_cross_question_routing() -> None:
+    llm = DeterministicRuleLLM()
+    history = [
+        {"role": "user", "content": "How does room rent proportionate deduction work in POL-880?"},
+        {"role": "assistant", "content": "Under POL-880, room rent is capped at 1.5%."},
+    ]
+
+    for followup in (
+        "Wait, why?",
+        "Explain that simply",
+        "What if it wasn't an accident?",
+        "Break down the exact math",
+        "Are you sure about that?",
+    ):
+        decision = llm.route_query(followup, history=history)
+        assert decision.intent == "policy_qa"
+        assert decision.policy_code == "POL-880"
+
+    compare_decision = llm.route_query("Compare that exact scenario with POL-204", history=history)
+    assert compare_decision.intent == "compare"
+    assert set(compare_decision.policy_codes) == {"POL-204", "POL-880"}
+
+
+def test_holistic_doc_context_loads_all_doc_chunks_when_enabled(tmp_path: Path) -> None:
+    chunks = _make_chunks()
+    retriever = HybridRetriever(chunks=chunks, embedder=DeterministicHashEmbedder())
+    db = PolicyDatabase(tmp_path / "test.db")
+    llm = DeterministicRuleLLM()
+
+    holistic_graph = build_policy_agent_graph(
+        retriever=retriever,
+        db=db,
+        llm=llm,
+        holistic_doc_context=True,
+    )
+    res_holistic = holistic_graph.invoke(
+        {"query": "Explain POL-880 room rent rule"},
+        config={"configurable": {"thread_id": "t-holistic"}},
+    )
+    holistic_ids = [c.chunk_id for c in res_holistic["retrieved_chunks"]]
+    assert len(holistic_ids) == 15
+    assert all(cid.startswith("POL-880::") for cid in holistic_ids)
+
+    standard_graph = build_policy_agent_graph(
+        retriever=retriever,
+        db=db,
+        llm=llm,
+    )
+    res_standard = standard_graph.invoke(
+        {"query": "Explain POL-880 room rent rule"},
+        config={"configurable": {"thread_id": "t-standard"}},
+    )
+    assert len(res_standard["retrieved_chunks"]) == 8
+
+
+def test_gemini_synthesis_prompt_includes_history_and_plain_english_guide(
+    monkeypatch,
+) -> None:
+    captured_prompts: list[str] = []
+
+    class _FakeModels:
+        def generate_content(self, model: str, contents: str, config=None):
+            captured_prompts.append(contents)
+            return SimpleNamespace(
+                text=FinalAnswer(
+                    answer="Plain English explanation [POL-880::0001].",
+                    citations=[],
+                    abstained=False,
+                ).model_dump_json()
+            )
+
+    class _FakeClient:
+        def __init__(self, api_key: str) -> None:
+            self.models = _FakeModels()
+
+    import google.genai as genai
+
+    monkeypatch.setattr(genai, "Client", _FakeClient)
+    gemini = GeminiAgentLLM(api_key="test-key")
+    resilient = ResilientAgentLLM(
+        primary=gemini, fallback=DeterministicRuleLLM(), base_backoff_s=0.0
+    )
+
+    history = [
+        {"role": "user", "content": "How does POL-880 room rent work?"},
+        {"role": "assistant", "content": "It has a 1.5% cap."},
+    ]
+    ans = resilient.synthesize_answer(
+        query="Explain that in super simple words",
+        chunks=[_make_chunks()[0]],
+        payout=None,
+        history=history,
+    )
+    assert "Plain English explanation" in ans.answer
+    assert len(captured_prompts) == 1
+    prompt = captured_prompts[0]
+    assert "How does POL-880 room rent work?" in prompt
+    assert "Explain that in super simple words" in prompt
+    assert "hidden traps" in prompt.lower()
+    assert "proportionate deduction" in prompt.lower()

@@ -12,7 +12,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
 
 from veritas.agent.critic import run_exclusion_critic
-from veritas.agent.llm import AgentLLM
+from veritas.agent.llm import AgentLLM, GeminiAgentLLM
 from veritas.agent.state import AgentState, CriticFinding, FinalAnswer
 from veritas.retrieval.hybrid import HybridRetriever
 from veritas.tools.calculator import calculate_claim_payout
@@ -46,6 +46,14 @@ def create_sqlite_checkpointer(db_path: Path | str) -> tuple[SqliteSaver, sqlite
     return saver, conn
 
 
+def _is_generative_llm(llm_obj: Any) -> bool:
+    """Return True when the active LLM (or primary behind a wrapper) is GeminiAgentLLM."""
+    if isinstance(llm_obj, GeminiAgentLLM):
+        return True
+    primary = getattr(llm_obj, "primary", None)
+    return isinstance(primary, GeminiAgentLLM)
+
+
 def build_policy_agent_graph(
     retriever: HybridRetriever,
     db: PolicyDatabase,
@@ -53,9 +61,13 @@ def build_policy_agent_graph(
     max_rewrites: int = 2,
     checkpointer: Any | None = None,
     mcp_runner: MCPToolRunner | None = None,
+    holistic_doc_context: bool | None = None,
 ) -> Any:
     """Compile the stateful, cyclic LangGraph policy adjudication workflow with HITL interrupt."""
     tool_runner = mcp_runner or MCPToolRunner(create_mcp_server(db))
+    use_holistic_doc = (
+        _is_generative_llm(llm) if holistic_doc_context is None else holistic_doc_context
+    )
 
     def router_node(state: AgentState) -> dict[str, Any]:
         query = state["query"]
@@ -64,10 +76,15 @@ def build_policy_agent_graph(
             route = llm.route_query(query, history=prior_messages)
         except TypeError:
             route = llm.route_query(query)
+        active_query = query
+        if prior_messages and route.intent in ("policy_qa", "compare"):
+            rewrite_fn = getattr(llm, "rewrite_followup_query", None)
+            if callable(rewrite_fn):
+                active_query = rewrite_fn(query, history=prior_messages) or query
         updated_messages = prior_messages + [{"role": "user", "content": query}]
         trace = list(state.get("trace", [])) + ["router"]
         return {
-            "active_query": query,
+            "active_query": active_query,
             "messages": updated_messages,
             "route": route,
             "rewrite_count": 0,
@@ -178,6 +195,31 @@ def build_policy_agent_graph(
                 top_k=10 if is_broad else 8,
                 doc_id=doc_filter,
             )
+            chunks_out = [r.chunk for r in results]
+            scores_out = [r.rrf_score for r in results]
+            if use_holistic_doc and doc_filter:
+                max_chunks = 40
+                max_chars = 25000
+                seen_ids = {c.chunk_id for c in chunks_out}
+                total_chars = sum(len(c.raw_text) for c in chunks_out)
+                for doc_chunk in retriever.chunks:
+                    if doc_chunk.doc_id != doc_filter or doc_chunk.chunk_id in seen_ids:
+                        continue
+                    if (
+                        len(chunks_out) >= max_chunks
+                        or total_chars + len(doc_chunk.raw_text) > max_chars
+                    ):
+                        break
+                    chunks_out.append(doc_chunk)
+                    scores_out.append(0.0)
+                    seen_ids.add(doc_chunk.chunk_id)
+                    total_chars += len(doc_chunk.raw_text)
+            trace = list(state.get("trace", [])) + ["retrieve"]
+            return {
+                "retrieved_chunks": chunks_out,
+                "retrieval_scores": scores_out,
+                "trace": trace,
+            }
         trace = list(state.get("trace", [])) + ["retrieve"]
         return {
             "retrieved_chunks": [r.chunk for r in results],
@@ -240,11 +282,20 @@ def build_policy_agent_graph(
         chunks = state.get("retrieved_chunks", [])
         payout = state.get("payout_breakdown")
         critic_findings: list[CriticFinding] = list(state.get("critic_findings", []))
-        draft = llm.synthesize_answer(
-            query=state["query"],
-            chunks=chunks,
-            payout=payout,
-        )
+        prior_history = list(state.get("messages", []))[:-1]
+        try:
+            draft = llm.synthesize_answer(
+                query=state["query"],
+                chunks=chunks,
+                payout=payout,
+                history=prior_history,
+            )
+        except TypeError:
+            draft = llm.synthesize_answer(
+                query=state["query"],
+                chunks=chunks,
+                payout=payout,
+            )
 
         valid_chunk_ids = {c.chunk_id for c in chunks}
         verified_citations = [c for c in draft.citations if c.chunk_id in valid_chunk_ids]

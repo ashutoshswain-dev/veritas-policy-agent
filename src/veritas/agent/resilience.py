@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import random
 import threading
 import time
 from collections.abc import Callable
@@ -22,9 +23,9 @@ class ResilientAgentLLM:
         self,
         primary: AgentLLM,
         fallback: AgentLLM | None = None,
-        max_retries: int = 2,
-        base_backoff_s: float = 0.05,
-        failure_threshold: int = 3,
+        max_retries: int = 3,
+        base_backoff_s: float = 0.25,
+        failure_threshold: int = 4,
         reset_timeout_s: float = 30.0,
         on_failover: Callable[[], None] | None = None,
     ) -> None:
@@ -77,7 +78,9 @@ class ResilientAgentLLM:
                         error=str(exc),
                     )
                     if attempt < self.max_retries:
-                        time.sleep(self.base_backoff_s * (2**attempt))
+                        if self.base_backoff_s > 0:
+                            jitter = random.uniform(0.0, 0.15)
+                            time.sleep(self.base_backoff_s * (2**attempt) + jitter)
 
         if self.on_failover is not None:
             self.on_failover()
@@ -99,13 +102,28 @@ class ResilientAgentLLM:
             "grade_evidence", lambda llm: llm.grade_evidence(query, chunks)
         )
 
+    def rewrite_followup_query(
+        self, query: str, history: list[dict[str, str]] | None = None
+    ) -> str:
+        def _call(llm: AgentLLM) -> str:
+            fn = getattr(llm, "rewrite_followup_query", None)
+            if callable(fn):
+                return fn(query, history=history)
+            return query
+
+        return self._call_with_resilience("rewrite_followup_query", _call)
+
     def synthesize_answer(
         self,
         query: str,
         chunks: list[PolicyChunk],
         payout: PayoutBreakdown | None,
+        history: list[dict[str, str]] | None = None,
     ) -> FinalAnswer:
-        return self._call_with_resilience(
-            "synthesize_answer",
-            lambda llm: llm.synthesize_answer(query, chunks, payout),
-        )
+        def _call(llm: AgentLLM) -> FinalAnswer:
+            try:
+                return llm.synthesize_answer(query, chunks, payout, history=history)
+            except TypeError:
+                return llm.synthesize_answer(query, chunks, payout)
+
+        return self._call_with_resilience("synthesize_answer", _call)

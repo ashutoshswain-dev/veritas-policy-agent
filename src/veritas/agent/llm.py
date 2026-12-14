@@ -101,6 +101,7 @@ class AgentLLM(Protocol):
         query: str,
         chunks: list[PolicyChunk],
         payout: PayoutBreakdown | None,
+        history: list[dict[str, str]] | None = None,
     ) -> FinalAnswer: ...
 
 
@@ -195,11 +196,15 @@ class DeterministicRuleLLM:
         if any(p in lower_q for p in _META_PHRASES) and not _POLICY_RE.search(cleaned):
             return RouteDecision(intent="clarify", clarification_question=_OVERVIEW_RESPONSE)
         prior_text = " ".join(
-            m.get("content", "") for m in (history or [])[-4:] if m.get("role") == "user"
+            m.get("content", "") for m in (history or [])[-8:] if m.get("content")
         )
         combined = f"{prior_text} {cleaned}".strip() if prior_text else cleaned
 
-        if len(cleaned.split()) < 3 and not _MEMBER_RE.search(combined):
+        if (
+            len(cleaned.split()) < 3
+            and not _MEMBER_RE.search(combined)
+            and not _POLICY_RE.search(combined)
+        ):
             return RouteDecision(
                 intent="clarify",
                 clarification_question=(
@@ -249,6 +254,15 @@ class DeterministicRuleLLM:
             if code not in seen_policies:
                 seen_policies.append(code)
 
+        is_compare_phrase = any(
+            kw in lower_q for kw in ("compare", "comparison", "difference", " vs ", "versus")
+        )
+        if is_compare_phrase and len(seen_policies) < 2 and prior_text:
+            for match in _POLICY_RE.finditer(prior_text):
+                code = match.group(1).upper()
+                if code not in seen_policies:
+                    seen_policies.append(code)
+
         if len(seen_policies) >= 2:
             return RouteDecision(
                 intent="compare",
@@ -264,6 +278,11 @@ class DeterministicRuleLLM:
             policy_codes=[single_policy] if single_policy else [],
             member_id=member_match.group(1).upper() if member_match else None,
         )
+
+    def rewrite_followup_query(
+        self, query: str, history: list[dict[str, str]] | None = None
+    ) -> str:
+        return query
 
     def grade_evidence(self, query: str, chunks: list[PolicyChunk]) -> RelevanceGrade:
         query_terms = {
@@ -307,6 +326,7 @@ class DeterministicRuleLLM:
         query: str,
         chunks: list[PolicyChunk],
         payout: PayoutBreakdown | None,
+        history: list[dict[str, str]] | None = None,
     ) -> FinalAnswer:
         citations = [
             Citation(chunk_id=c.chunk_id, doc_id=c.doc_id, section_path=c.section_path)
@@ -393,24 +413,29 @@ class DeterministicRuleLLM:
 CONVERSATIONAL_STYLE_GUIDE = """\
 Tone & Persona:
 - Write like a warm, clear, experienced senior insurance underwriter speaking directly to a
-  colleague or policyholder in plain, natural English.
+  colleague or policyholder in plain, everyday English.
 - Never dump raw policy chunks or robotic bulleted excerpts. Synthesize the rules into a cohesive,
-  easy-to-follow narrative with helpful structure (short intro, clear breakdown of how the clauses
-  interact, and a concise takeaway).
+  easy-to-follow narrative (short direct answer first, plain-English walkthrough of how the clauses
+  interact, and a concise practical takeaway).
+- Translate actuarial/insurance jargon (such as "proportionate deduction", "moratorium",
+  "sub-limit", "aggregate co-pay cap", or "waiting period waiver") into clear, everyday language
+  with concrete rupee examples whenever numbers are involved.
 
-Grounding & Precision:
+Grounding, Cross-Questions & Hidden Traps:
+- Directly address follow-up challenges, hypothetical "what if" twists, or requests to simplify
+  using the conversation history.
 - Preserve exact inline `[chunk_id]` citations (using the exact `chunk_id` strings from the
   provided clauses, e.g. `[POL-880::...]`) right next to every factual rule, limit, waiting
   period, waiver, or exclusion you state, and include all cited clauses in `citations`.
-- Walk through multi-clause interactions step by step when applicable: waiting periods and any
-  Day-1 accident waivers, room rent / ICU caps and proportionate deductions, network vs. non-network
-  co-pay waivers for emergencies, tier/zone upgrades, senior-citizen co-pay and aggregate co-pay
-  caps, and non-payable exclusions.
+- Proactively flag any hidden traps, documentation requirements, or exceptions in the policy
+  (e.g., FIR/MLC for Day-1 accident waivers, 24-hour notification for emergency non-network
+  waivers, MRP pharmacy/implant exclusions from proportionate deduction, 30-day survival for
+  Critical Illness) that could affect the user's scenario.
 - Never invent numbers or cite chunk IDs not listed in the context. If a deterministic payout
   breakdown is provided, treat its numbers as authoritative.
 - When comparing two or more policies, include a clean Markdown comparison table with exact
   `chunk_id` citations in every row, followed by a warm, practical recommendation tailored to the
-  user's question.
+  user's scenario.
 """
 
 
@@ -448,18 +473,58 @@ class GeminiAgentLLM:
         self, query: str, history: list[dict[str, str]] | None = None
     ) -> RouteDecision:
         hist_block = "\n".join(
-            f"{m.get('role', 'user')}: {m.get('content', '')}" for m in (history or [])[-6:]
+            f"{m.get('role', 'user')}: {m.get('content', '')[:500]}"
+            for m in (history or [])[-10:]
+            if m.get("content")
         )
         ctx = f"Conversation history:\n{hist_block}\n\n" if hist_block else ""
         prompt = (
-            "You are a strict insurance compliance router. Classify the user request into "
-            "'policy_qa', 'compare' (when comparing two or more policies — populate policy_codes "
-            "with every referenced policy code), 'claim_adjudication' (only when a member_id and "
-            "claimed_amount_inr are provided), or 'clarify'. Carry forward policy_code or "
-            "member_id from conversation history when the user asks a follow-up question.\n"
+            "You are a strict, context-aware insurance compliance router. Classify the user "
+            "request into 'policy_qa', 'compare' (when comparing two or more policies — populate "
+            "policy_codes with every referenced policy code, including any active policy carried "
+            "over from history), 'claim_adjudication' (only when a member_id and "
+            "claimed_amount_inr are provided), or 'clarify'.\n"
+            "CRITICAL COREFERENCE RULES:\n"
+            "- Inspect the full conversation history to resolve pronouns and elliptical "
+            "follow-up cross-questions (e.g., 'Wait, why?', 'What if it wasn't an accident?', "
+            "'Explain that simply', 'Break down the exact math', 'Are you sure about that?', "
+            "'What if the hospital was in-network instead?').\n"
+            "- Inherit the active policy_code / policy_codes and member_id from prior turns "
+            "whenever the user asks a follow-up without restating the policy code.\n"
+            "- Route follow-up cross-questions, simplification requests, challenges, and "
+            "hypotheticals to 'policy_qa' (or 'compare' if comparing against another policy), "
+            "NOT to 'clarify', whenever an active policy exists in history.\n"
             f"{ctx}User query: {query}"
         )
         return self._structured_call(prompt, RouteDecision)  # type: ignore[return-value]
+
+    def rewrite_followup_query(
+        self, query: str, history: list[dict[str, str]] | None = None
+    ) -> str:
+        if not history:
+            return query
+        from google.genai import types
+
+        hist_block = "\n".join(
+            f"{m.get('role', 'user')}: {m.get('content', '')[:400]}"
+            for m in history[-8:]
+            if m.get("content")
+        )
+        prompt = (
+            "Rewrite the user's latest follow-up message into a clear, self-contained insurance "
+            "policy search query using the conversation history so retrieval finds all relevant "
+            "clauses (include any active policy code like POL-880 or POL-204, scenario details, "
+            "and hypothetical changes). Keep it concise (1-2 sentences) and preserve the user's "
+            "intent. Return ONLY the rewritten query text.\n\n"
+            f"Conversation history:\n{hist_block}\n\nLatest user message: {query}"
+        )
+        response = self._client.models.generate_content(
+            model=self.model,
+            contents=prompt,
+            config=types.GenerateContentConfig(temperature=0.0),
+        )
+        rewritten = (getattr(response, "text", None) or "").strip()
+        return rewritten or query
 
     def grade_evidence(self, query: str, chunks: list[PolicyChunk]) -> RelevanceGrade:
         context = "\n\n".join(f"[{c.chunk_id}] {c.text}" for c in chunks)
@@ -476,16 +541,24 @@ class GeminiAgentLLM:
         query: str,
         chunks: list[PolicyChunk],
         payout: PayoutBreakdown | None,
+        history: list[dict[str, str]] | None = None,
     ) -> FinalAnswer:
         context = "\n\n".join(
             f"[{c.chunk_id}] ({c.doc_id} | {c.section_path}): {c.raw_text}" for c in chunks
         )
         payout_json = payout.model_dump_json(indent=2) if payout else "None"
+        hist_block = "\n".join(
+            f"{m.get('role', 'user')}: {m.get('content', '')[:600]}"
+            for m in (history or [])[-8:]
+            if m.get("content")
+        )
+        hist_section = f"Conversation history:\n{hist_block}\n\n" if hist_block else ""
         prompt = (
             "Answer the user strictly from the provided policy clauses and deterministic payout "
             "breakdown. If evidence is insufficient, set abstained=true.\n\n"
             f"{CONVERSATIONAL_STYLE_GUIDE}\n"
-            f"Query: {query}\n\nDeterministic payout breakdown:\n{payout_json}\n\n"
+            f"{hist_section}"
+            f"Current user query: {query}\n\nDeterministic payout breakdown:\n{payout_json}\n\n"
             f"Policy clauses:\n{context}"
         )
         return self._structured_call(prompt, FinalAnswer)  # type: ignore[return-value]
