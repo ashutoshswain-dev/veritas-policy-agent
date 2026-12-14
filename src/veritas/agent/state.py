@@ -73,6 +73,7 @@ class FinalAnswer(BaseModel):
 class AgentState(TypedDict, total=False):
     query: str
     messages: list[dict[str, str]]
+    prior_conversations: list[dict[str, str]]
     active_query: str
     route: RouteDecision | None
     retrieved_chunks: list[PolicyChunk]

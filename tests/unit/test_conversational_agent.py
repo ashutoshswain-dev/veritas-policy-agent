@@ -6,9 +6,13 @@ from types import SimpleNamespace
 from fastapi.testclient import TestClient
 
 from veritas.agent.graph import build_policy_agent_graph
-from veritas.agent.llm import DeterministicRuleLLM, GeminiAgentLLM
+from veritas.agent.llm import (
+    DeterministicRuleLLM,
+    GeminiAgentLLM,
+    format_prolonged_history,
+)
 from veritas.agent.resilience import ResilientAgentLLM
-from veritas.agent.state import FinalAnswer, RouteDecision
+from veritas.agent.state import FinalAnswer, RelevanceGrade, RouteDecision
 from veritas.api.app import create_app
 from veritas.ingestion.models import PolicyChunk
 from veritas.retrieval.embedder import DeterministicHashEmbedder
@@ -236,3 +240,87 @@ def test_suggested_followups_serialized_in_query_and_stream(
         )
         assert stream_resp.status_code == 200
         assert "What is covered in POL-204?" in stream_resp.text
+
+
+def test_prolonged_history_compaction_and_cross_thread_recall(
+    monkeypatch, tmp_path: Path
+) -> None:
+    long_history = [
+        {
+            "role": "user" if i % 2 == 0 else "assistant",
+            "content": (
+                f"Turn {i}: Checking POL-880 for MEM-1001."
+                if i == 0
+                else f"Turn {i}: Follow-up detail #{i} on room rent."
+            ),
+        }
+        for i in range(24)
+    ]
+    formatted = format_prolonged_history(long_history, recent_window=10, summarize_threshold=8)
+    assert "Rolling summary of earlier turns (14 messages):" in formatted
+    assert "POL-880" in formatted
+    assert "MEM-1001" in formatted
+    assert "Turn 23: Follow-up detail #23 on room rent." in formatted
+
+    captured_router_prompts: list[str] = []
+
+    class _FakeModels:
+        def generate_content(self, model: str, contents: str, config=None):
+            if "compliance router" in contents:
+                captured_router_prompts.append(contents)
+                return SimpleNamespace(
+                    text=RouteDecision(
+                        intent="compare",
+                        policy_code="POL-204",
+                        policy_codes=["POL-204", "POL-309"],
+                    ).model_dump_json()
+                )
+            if "Evaluate whether" in contents:
+                return SimpleNamespace(
+                    text=RelevanceGrade(is_relevant=True, reasoning="ok").model_dump_json()
+                )
+            if "Rewrite the user's" in contents:
+                return SimpleNamespace(text="Compare POL-204 and POL-309")
+            return SimpleNamespace(
+                text=FinalAnswer(
+                    answer="Cross-thread comparison [POL-204::0001] [POL-309::0001].",
+                    citations=[],
+                    abstained=False,
+                    suggested_followups=["Check POL-309 delay limit"],
+                ).model_dump_json()
+            )
+
+    class _FakeClient:
+        def __init__(self, api_key: str) -> None:
+            self.models = _FakeModels()
+
+    import google.genai as genai
+
+    monkeypatch.setattr(genai, "Client", _FakeClient)
+    gemini = GeminiAgentLLM(api_key="test-key")
+    api = create_app(
+        policies_dir=Path("data/policies"),
+        db_path=tmp_path / "claims.db",
+        checkpoint_db_path=tmp_path / "checkpoints.db",
+        embedder=DeterministicHashEmbedder(),
+        llm=gemini,
+    )
+    headers = {"X-API-Key": "clk_claimant_demo_key"}
+    with TestClient(api) as client:
+        r1 = client.post(
+            "/v1/query",
+            headers=headers,
+            json={"query": "Check POL-204 for a 66-year-old", "thread_id": "thr-first"},
+        )
+        assert r1.status_code == 200
+
+        r2 = client.post(
+            "/v1/query",
+            headers=headers,
+            json={
+                "query": "In our previous thread we checked POL-204—compare with POL-309",
+                "thread_id": "thr-second",
+            },
+        )
+        assert r2.status_code == 200
+        assert any("thr-first" in p for p in captured_router_prompts)

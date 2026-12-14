@@ -465,6 +465,64 @@ Grounding & Citations:
 """
 
 
+def format_prolonged_history(
+    history: list[dict[str, str]] | None,
+    recent_window: int = 10,
+    summarize_threshold: int = 8,
+    max_chars_per_msg: int = 550,
+) -> str:
+    """Format prolonged thread history with a rolling summary of earlier turns + recent window."""
+    if not history:
+        return ""
+    valid = [m for m in history if m.get("content")]
+    if not valid:
+        return ""
+    if len(valid) <= summarize_threshold:
+        return "\n".join(
+            f"{m.get('role', 'user')}: {m.get('content', '')[:max_chars_per_msg]}"
+            for m in valid
+        )
+
+    keep_recent = min(recent_window, max(4, len(valid) - 2))
+    earlier = valid[:-keep_recent]
+    recent = valid[-keep_recent:]
+
+    all_earlier_text = " ".join(m.get("content", "") for m in earlier)
+    policies = sorted(set(m.upper() for m in _POLICY_RE.findall(all_earlier_text)))
+    members = sorted(set(m.upper() for m in _MEMBER_RE.findall(all_earlier_text)))
+    turn_notes: list[str] = []
+    for m in earlier[-8:]:
+        role = m.get("role", "user")
+        snippet = " ".join(m.get("content", "").split())[:140]
+        turn_notes.append(f"  - {role}: {snippet}")
+
+    summary_lines = [f"Rolling summary of earlier turns ({len(earlier)} messages):"]
+    if policies:
+        summary_lines.append(f"  - Active policy codes discussed: {', '.join(policies)}")
+    if members:
+        summary_lines.append(f"  - Member IDs discussed: {', '.join(members)}")
+    summary_lines.extend(turn_notes)
+
+    recent_lines = [
+        f"{m.get('role', 'user')}: {m.get('content', '')[:max_chars_per_msg]}"
+        for m in recent
+    ]
+    return "\n".join(summary_lines) + "\n\nRecent turns:\n" + "\n".join(recent_lines)
+
+
+def format_prior_conversations(prior_conversations: list[dict[str, str]] | None) -> str:
+    """Format compact summaries of prior conversation threads for cross-thread recall."""
+    if not prior_conversations:
+        return ""
+    lines = ["Previous conversation threads (for cross-thread recall):"]
+    for item in prior_conversations[:5]:
+        tid = item.get("thread_id", "prior")
+        summary = item.get("summary", "").strip()
+        if summary:
+            lines.append(f"- [{tid}]: {summary[:600]}")
+    return "\n".join(lines) if len(lines) > 1 else ""
+
+
 class GeminiAgentLLM:
     """Real Gemini structured-output LLM adapter using the official google-genai SDK."""
 
@@ -496,14 +554,16 @@ class GeminiAgentLLM:
         return schema.model_validate_json(response.text)
 
     def route_query(
-        self, query: str, history: list[dict[str, str]] | None = None
+        self,
+        query: str,
+        history: list[dict[str, str]] | None = None,
+        prior_conversations: list[dict[str, str]] | None = None,
     ) -> RouteDecision:
-        hist_block = "\n".join(
-            f"{m.get('role', 'user')}: {m.get('content', '')[:500]}"
-            for m in (history or [])[-10:]
-            if m.get("content")
-        )
+        hist_block = format_prolonged_history(history, recent_window=10, summarize_threshold=8)
+        prior_block = format_prior_conversations(prior_conversations)
         ctx = f"Conversation history:\n{hist_block}\n\n" if hist_block else ""
+        if prior_block:
+            ctx += f"{prior_block}\n\n"
         prompt = (
             "You are a strict, context-aware insurance compliance router. Classify the user "
             "request into one of: 'general_chat', 'policy_qa', 'compare', 'claim_adjudication', "
@@ -515,46 +575,52 @@ class GeminiAgentLLM:
             "'How does proportionate deduction work in general?').\n"
             "- 'policy_qa': Any question about a specific policy code (POL-204, POL-880, POL-950, "
             "etc.), uploaded PDF ('summarize this PDF', 'explain my uploaded document'), or "
-            "follow-up / hypothetical 'what if' scenario on an active policy from history.\n"
+            "follow-up / hypothetical 'what if' scenario on an active policy from history or prior "
+            "conversation threads.\n"
             "- 'compare': Comparing two or more policies (populate policy_codes with every "
-            "referenced policy code, including any active policy carried over from history).\n"
+            "referenced policy code, including any active policy carried over from history or "
+            "referenced from previous conversation threads).\n"
             "- 'claim_adjudication': ONLY when a member_id and claimed_amount_inr are provided.\n"
             "- 'out_of_scope': Non-insurance unsafe or completely unrelated requests.\n"
             "- 'clarify': ONLY when a policy-specific request is genuinely unidentifiable and "
             "cannot be answered as 'general_chat'.\n"
-            "CRITICAL COREFERENCE RULES:\n"
-            "- Inspect the full conversation history to resolve pronouns and elliptical "
-            "follow-up cross-questions (e.g., 'Wait, why?', 'What if it wasn't an accident?', "
-            "'Explain that simply', 'Break down the exact math', 'Are you sure about that?', "
-            "'What if the hospital was in-network instead?').\n"
-            "- Inherit the active policy_code / policy_codes and member_id from prior turns "
-            "whenever the user asks a follow-up without restating the policy code.\n"
+            "CRITICAL COREFERENCE & CROSS-THREAD RULES:\n"
+            "- Inspect the full conversation history AND previous conversation threads to resolve "
+            "pronouns and elliptical follow-ups (e.g., 'Wait, why?', 'What if it wasn't an "
+            "accident?', 'Earlier in my previous chat we checked POL-880—how does that compare "
+            "to POL-204?').\n"
+            "- Inherit the active policy_code / policy_codes and member_id from prior turns or "
+            "referenced previous threads whenever the user asks a follow-up.\n"
             "- Route follow-up cross-questions, simplification requests, challenges, and "
             "hypotheticals to 'policy_qa' (or 'compare' if comparing against another policy), "
-            "NOT to 'clarify', whenever an active policy exists in history.\n"
+            "NOT to 'clarify', whenever an active policy exists in history or prior threads.\n"
             f"{ctx}User query: {query}"
         )
         return self._structured_call(prompt, RouteDecision)  # type: ignore[return-value]
 
     def rewrite_followup_query(
-        self, query: str, history: list[dict[str, str]] | None = None
+        self,
+        query: str,
+        history: list[dict[str, str]] | None = None,
+        prior_conversations: list[dict[str, str]] | None = None,
     ) -> str:
-        if not history:
+        if not history and not prior_conversations:
             return query
         from google.genai import types
 
-        hist_block = "\n".join(
-            f"{m.get('role', 'user')}: {m.get('content', '')[:400]}"
-            for m in history[-8:]
-            if m.get("content")
-        )
+        hist_block = format_prolonged_history(history, recent_window=8, summarize_threshold=8)
+        prior_block = format_prior_conversations(prior_conversations)
+        ctx = f"Conversation history:\n{hist_block}\n\n" if hist_block else ""
+        if prior_block:
+            ctx += f"{prior_block}\n\n"
         prompt = (
             "Rewrite the user's latest follow-up message into a clear, self-contained insurance "
-            "policy search query using the conversation history so retrieval finds all relevant "
-            "clauses (include any active policy code like POL-880 or POL-204, scenario details, "
-            "and hypothetical changes). Keep it concise (1-2 sentences) and preserve the user's "
-            "intent. Return ONLY the rewritten query text.\n\n"
-            f"Conversation history:\n{hist_block}\n\nLatest user message: {query}"
+            "policy search query using the conversation history and any referenced previous "
+            "conversation threads so retrieval finds all relevant clauses (include any active "
+            "policy codes like POL-880, POL-204, POL-309, scenario details, and hypothetical "
+            "changes). Keep it concise (1-2 sentences) and preserve the user's intent. "
+            "Return ONLY the rewritten query text.\n\n"
+            f"{ctx}Latest user message: {query}"
         )
         response = self._client.models.generate_content(
             model=self.model,
@@ -582,14 +648,14 @@ class GeminiAgentLLM:
         query: str,
         history: list[dict[str, str]] | None = None,
         available_policies: list[str] | None = None,
+        prior_conversations: list[dict[str, str]] | None = None,
     ) -> FinalAnswer:
         policies_str = ", ".join(available_policies or []) or "POL-204, POL-309, POL-401, POL-502"
-        hist_block = "\n".join(
-            f"{m.get('role', 'user')}: {m.get('content', '')[:500]}"
-            for m in (history or [])[-8:]
-            if m.get("content")
-        )
+        hist_block = format_prolonged_history(history, recent_window=10, summarize_threshold=8)
+        prior_block = format_prior_conversations(prior_conversations)
         hist_section = f"Conversation history:\n{hist_block}\n\n" if hist_block else ""
+        if prior_block:
+            hist_section += f"{prior_block}\n\n"
         prompt = (
             "You are Veritas, a warm, sharp AI insurance & underwriting assistant.\n"
             "Respond to the user's greeting, capability question, or general insurance concept "
@@ -611,17 +677,17 @@ class GeminiAgentLLM:
         chunks: list[PolicyChunk],
         payout: PayoutBreakdown | None,
         history: list[dict[str, str]] | None = None,
+        prior_conversations: list[dict[str, str]] | None = None,
     ) -> FinalAnswer:
         context = "\n\n".join(
             f"[{c.chunk_id}] ({c.doc_id} | {c.section_path}): {c.raw_text}" for c in chunks
         )
         payout_json = payout.model_dump_json(indent=2) if payout else "None"
-        hist_block = "\n".join(
-            f"{m.get('role', 'user')}: {m.get('content', '')[:600]}"
-            for m in (history or [])[-8:]
-            if m.get("content")
-        )
+        hist_block = format_prolonged_history(history, recent_window=10, summarize_threshold=8)
+        prior_block = format_prior_conversations(prior_conversations)
         hist_section = f"Conversation history:\n{hist_block}\n\n" if hist_block else ""
+        if prior_block:
+            hist_section += f"{prior_block}\n\n"
         prompt = (
             "Answer the user strictly from the provided policy clauses and deterministic payout "
             "breakdown. If evidence is insufficient, set abstained=true.\n\n"

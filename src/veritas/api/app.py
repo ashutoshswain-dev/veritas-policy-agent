@@ -319,6 +319,37 @@ def create_app(
         checkpointer=checkpointer,
     )
 
+    def _get_prior_conversations_context(
+        current_thread_id: str, max_threads: int = 5
+    ) -> list[dict[str, str]]:
+        """Collect compact summaries of recent prior threads for cross-thread recall."""
+        try:
+            rows = checkpoint_conn.execute(
+                "SELECT thread_id FROM checkpoints WHERE thread_id != ? "
+                "GROUP BY thread_id ORDER BY MAX(rowid) DESC LIMIT ?",
+                (current_thread_id, max_threads),
+            ).fetchall()
+        except Exception:
+            return []
+
+        summaries: list[dict[str, str]] = []
+        for (tid,) in rows:
+            try:
+                snap = graph.get_state({"configurable": {"thread_id": tid}})
+                msgs = (snap.values or {}).get("messages", [])
+                if not msgs:
+                    continue
+                snippets = [
+                    f"{m.get('role', 'user')}: {' '.join(m.get('content', '').split())[:150]}"
+                    for m in msgs[-4:]
+                    if m.get("content")
+                ]
+                if snippets:
+                    summaries.append({"thread_id": str(tid), "summary": " | ".join(snippets)})
+            except Exception:
+                continue
+        return summaries
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         log_event(
@@ -542,8 +573,12 @@ def create_app(
         t0 = time.perf_counter()
         thread_id = req.thread_id or f"thr-{uuid.uuid4().hex[:12]}"
         config = {"configurable": {"thread_id": thread_id}}
+        prior_conversations = _get_prior_conversations_context(thread_id)
 
-        result = graph.invoke({"query": sanitized_query}, config=config)
+        result = graph.invoke(
+            {"query": sanitized_query, "prior_conversations": prior_conversations},
+            config=config,
+        )
         interrupt_payload = _extract_interrupt_payload(result.get("__interrupt__"))
         graph_status = "PENDING_APPROVAL" if interrupt_payload is not None else "COMPLETED"
         elapsed = time.perf_counter() - t0
@@ -619,6 +654,7 @@ def create_app(
         sanitized_query = redact_pii(req.query)
         thread_id = req.thread_id or f"thr-{uuid.uuid4().hex[:12]}"
         config = {"configurable": {"thread_id": thread_id}}
+        prior_conversations = _get_prior_conversations_context(thread_id)
 
         def event_generator() -> Iterator[str]:
             t0 = time.perf_counter()
@@ -626,7 +662,7 @@ def create_app(
             interrupt_payload: dict[str, Any] | None = None
 
             for update in graph.stream(
-                {"query": sanitized_query},
+                {"query": sanitized_query, "prior_conversations": prior_conversations},
                 config=config,
                 stream_mode="updates",
             ):
