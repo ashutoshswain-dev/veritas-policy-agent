@@ -171,8 +171,9 @@ def build_policy_agent_graph(
         route = state.get("route")
         query = state["active_query"]
         if route and route.intent == "compare" and len(route.policy_codes) >= 2:
+            compare_k = 8 if use_holistic_doc else 3
             per_policy_results = [
-                retriever.search(query=query, top_k=3, doc_id=code)
+                retriever.search(query=query, top_k=compare_k, doc_id=code)
                 for code in route.policy_codes
             ]
             interleaved = []
