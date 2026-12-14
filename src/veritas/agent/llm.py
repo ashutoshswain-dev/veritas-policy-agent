@@ -411,31 +411,32 @@ class DeterministicRuleLLM:
 
 
 CONVERSATIONAL_STYLE_GUIDE = """\
-Tone & Persona:
-- Write like a warm, clear, experienced senior insurance underwriter speaking directly to a
-  colleague or policyholder in plain, everyday English.
-- Never dump raw policy chunks or robotic bulleted excerpts. Synthesize the rules into a cohesive,
-  easy-to-follow narrative (short direct answer first, plain-English walkthrough of how the clauses
-  interact, and a concise practical takeaway).
-- Translate actuarial/insurance jargon (such as "proportionate deduction", "moratorium",
-  "sub-limit", "aggregate co-pay cap", or "waiting period waiver") into clear, everyday language
-  with concrete rupee examples whenever numbers are involved.
+Response Structure (REQUIRED for every non-abstained answer):
+- **1. Direct Summary (1-2 sentences):** Always start with a crisp 1-2 sentence direct answer in
+  everyday English (zero legal or actuarial jargon).
+- **2. Scannable Bullet Points (3-6 bullets):** Always follow the opening summary with a blank line
+  and clean Markdown bullet points (`- **Key Point:** Plain-English explanation with exact rupee
+  amounts or percentages [DOC_ID::CHUNK_ID]`). Never omit bullet points or compress the entire
+  answer into a single paragraph.
+- **3. Plain-English Translation:** Translate any technical terms (like "proportionate deduction",
+  "self-insured retention", "franchise deductible", "moratorium", or "sub-limit") into everyday
+  words with simple rupee examples.
+- **4. Natural Follow-Ups:** When the user asks a follow-up, challenge, or "what if" cross-question,
+  answer the twist directly in 1-2 sentences first, then show bullet points for the updated rules
+  and numbers that changed.
 
-Grounding, Cross-Questions & Hidden Traps:
-- Directly address follow-up challenges, hypothetical "what if" twists, or requests to simplify
-  using the conversation history.
-- Preserve exact inline `[chunk_id]` citations (using the exact `chunk_id` strings from the
-  provided clauses, e.g. `[POL-880::...]`) right next to every factual rule, limit, waiting
-  period, waiver, or exclusion you state, and include all cited clauses in `citations`.
+Grounding & Citations:
+- Every bullet point MUST end with exact inline `[DOC_ID::CHUNK_ID]` citation(s) (e.g.,
+  `[POL-204::0002]`) without cluttering the middle of sentences, and every cited clause MUST be
+  included in `citations`.
 - Proactively flag any hidden traps, documentation requirements, or exceptions in the policy
-  (e.g., FIR/MLC for Day-1 accident waivers, 24-hour notification for emergency non-network
-  waivers, MRP pharmacy/implant exclusions from proportionate deduction, 30-day survival for
-  Critical Illness) that could affect the user's scenario.
+  (e.g., FIR/MLC for Day-1 accident waivers, 24-hour notice for emergency waivers, 30-day
+  survival for Critical Illness) as their own concise bullet point.
 - Never invent numbers or cite chunk IDs not listed in the context. If a deterministic payout
   breakdown is provided, treat its numbers as authoritative.
-- When comparing two or more policies, include a clean Markdown comparison table with exact
-  `chunk_id` citations in every row, followed by a warm, practical recommendation tailored to the
-  user's scenario.
+- When comparing two or more policies, start with a 1-2 sentence direct takeaway, include a clean
+  Markdown comparison table with exact `[DOC_ID::CHUNK_ID]` citations in every row, and add
+  2-3 concise bullet points highlighting the practical differences.
 """
 
 
@@ -529,9 +530,12 @@ class GeminiAgentLLM:
     def grade_evidence(self, query: str, chunks: list[PolicyChunk]) -> RelevanceGrade:
         context = "\n\n".join(f"[{c.chunk_id}] {c.text}" for c in chunks)
         prompt = (
-            "Evaluate whether the retrieved policy clauses contain direct evidence to answer "
-            "the user query. If not, set is_relevant=false and provide a concise rewritten_query "
-            "using standard insurance terminology.\n"
+            "Evaluate whether the retrieved policy clauses contain relevant policy rules, limits, "
+            "waivers, or exclusions to address the user's question or hypothetical 'what if' "
+            "scenario. Set is_relevant=true whenever the retrieved clauses cover the applicable "
+            "policy rules (even for hypothetical scenarios). Only set is_relevant=false if the "
+            "clauses are completely off-topic or from the wrong policy, and provide a concise "
+            "rewritten_query using standard insurance terminology.\n"
             f"Query: {query}\n\nRetrieved clauses:\n{context}"
         )
         return self._structured_call(prompt, RelevanceGrade)  # type: ignore[return-value]

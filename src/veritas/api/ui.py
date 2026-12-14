@@ -266,10 +266,11 @@ UNDERWRITER_WORKBENCH_HTML = r"""<!DOCTYPE html>
       color: var(--text);
       border-bottom-left-radius: 4px;
     }
-    .bubble p { margin: 0 0 8px; }
+    .bubble p { margin: 0 0 10px; line-height: 1.62; }
     .bubble p:last-child { margin-bottom: 0; }
-    .bubble ul { margin: 6px 0; padding-left: 20px; }
-    .bubble li { margin: 4px 0; }
+    .bubble ul, .bubble ol { margin: 8px 0 10px; padding-left: 22px; }
+    .bubble ul:last-child, .bubble ol:last-child { margin-bottom: 0; }
+    .bubble li { margin: 5px 0; line-height: 1.58; }
     .bubble code {
       background: rgba(15, 23, 42, 0.85);
       border: 1px solid var(--border);
@@ -631,6 +632,7 @@ UNDERWRITER_WORKBENCH_HTML = r"""<!DOCTYPE html>
     function formatInlineMarkdown(str) {
       return str
         .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+        .replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>")
         .replace(/`([^`]+)`/g, "<code>$1</code>");
     }
 
@@ -674,9 +676,9 @@ UNDERWRITER_WORKBENCH_HTML = r"""<!DOCTYPE html>
         } else if (/^##\s+/.test(trimmed)) {
           if (inList) { html += "</ul>"; inList = false; }
           html += `<h3>${formatInlineMarkdown(trimmed.replace(/^##\s+/, ""))}</h3>`;
-        } else if (/^[-*]\s+/.test(trimmed)) {
+        } else if (/^[-*•]\s+/.test(trimmed)) {
           if (!inList) { html += "<ul>"; inList = true; }
-          html += `<li>${formatInlineMarkdown(trimmed.replace(/^[-*]\s+/, ""))}</li>`;
+          html += `<li>${formatInlineMarkdown(trimmed.replace(/^[-*•]\s+/, ""))}</li>`;
         } else {
           if (inList) { html += "</ul>"; inList = false; }
           if (trimmed) html += `<p>${formatInlineMarkdown(trimmed)}</p>`;
