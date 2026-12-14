@@ -390,12 +390,36 @@ class DeterministicRuleLLM:
         )
 
 
+CONVERSATIONAL_STYLE_GUIDE = """\
+Tone & Persona:
+- Write like a warm, clear, experienced senior insurance underwriter speaking directly to a
+  colleague or policyholder in plain, natural English.
+- Never dump raw policy chunks or robotic bulleted excerpts. Synthesize the rules into a cohesive,
+  easy-to-follow narrative with helpful structure (short intro, clear breakdown of how the clauses
+  interact, and a concise takeaway).
+
+Grounding & Precision:
+- Preserve exact inline `[chunk_id]` citations (using the exact `chunk_id` strings from the
+  provided clauses, e.g. `[POL-880::...]`) right next to every factual rule, limit, waiting
+  period, waiver, or exclusion you state, and include all cited clauses in `citations`.
+- Walk through multi-clause interactions step by step when applicable: waiting periods and any
+  Day-1 accident waivers, room rent / ICU caps and proportionate deductions, network vs. non-network
+  co-pay waivers for emergencies, tier/zone upgrades, senior-citizen co-pay and aggregate co-pay
+  caps, and non-payable exclusions.
+- Never invent numbers or cite chunk IDs not listed in the context. If a deterministic payout
+  breakdown is provided, treat its numbers as authoritative.
+- When comparing two or more policies, include a clean Markdown comparison table with exact
+  `chunk_id` citations in every row, followed by a warm, practical recommendation tailored to the
+  user's question.
+"""
+
+
 class GeminiAgentLLM:
     """Real Gemini structured-output LLM adapter using the official google-genai SDK."""
 
     def __init__(
         self,
-        model: str = "gemini-2.5-flash",
+        model: str | None = None,
         api_key: str | None = None,
     ) -> None:
         from google import genai
@@ -403,10 +427,8 @@ class GeminiAgentLLM:
         resolved_key = api_key or os.environ.get("GEMINI_API_KEY")
         if not resolved_key:
             raise ValueError("GEMINI_API_KEY must be set to use GeminiAgentLLM")
-        self.model = model
-        self._client = genai.Client(
-            api_key=resolved_key, vertexai=str(resolved_key).startswith("AQ.")
-        )
+        self.model = model or os.environ.get("VERITAS_GEMINI_MODEL", "gemini-3.1-flash-lite")
+        self._client = genai.Client(api_key=resolved_key)
 
     def _structured_call(self, prompt: str, schema: type) -> object:
         from google.genai import types
@@ -461,10 +483,8 @@ class GeminiAgentLLM:
         payout_json = payout.model_dump_json(indent=2) if payout else "None"
         prompt = (
             "Answer the user strictly from the provided policy clauses and deterministic payout "
-            "breakdown. Never invent numbers or cite chunk IDs not listed below. When comparing "
-            "multiple policies, format the answer as a structured Markdown comparison table with "
-            "exact `chunk_id` citations in every row. If evidence is insufficient, set "
-            "abstained=true.\n"
+            "breakdown. If evidence is insufficient, set abstained=true.\n\n"
+            f"{CONVERSATIONAL_STYLE_GUIDE}\n"
             f"Query: {query}\n\nDeterministic payout breakdown:\n{payout_json}\n\n"
             f"Policy clauses:\n{context}"
         )

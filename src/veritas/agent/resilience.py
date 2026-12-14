@@ -67,7 +67,7 @@ class ResilientAgentLLM:
                     result = fn(self.primary)
                     self._record_success()
                     return result
-                except (RuntimeError, ValueError, TimeoutError, OSError) as exc:
+                except Exception as exc:
                     self._record_failure()
                     log_event(
                         logger,
@@ -83,8 +83,16 @@ class ResilientAgentLLM:
             self.on_failover()
         return fn(self.fallback)
 
-    def route_query(self, query: str) -> RouteDecision:
-        return self._call_with_resilience("route_query", lambda llm: llm.route_query(query))
+    def route_query(
+        self, query: str, history: list[dict[str, str]] | None = None
+    ) -> RouteDecision:
+        def _call(llm: AgentLLM) -> RouteDecision:
+            try:
+                return llm.route_query(query, history=history)
+            except TypeError:
+                return llm.route_query(query)
+
+        return self._call_with_resilience("route_query", _call)
 
     def grade_evidence(self, query: str, chunks: list[PolicyChunk]) -> RelevanceGrade:
         return self._call_with_resilience(

@@ -175,7 +175,7 @@ def build_policy_agent_graph(
             )
             results = retriever.search(
                 query=query,
-                top_k=10 if is_broad else 5,
+                top_k=10 if is_broad else 8,
                 doc_id=doc_filter,
             )
         trace = list(state.get("trace", [])) + ["retrieve"]
