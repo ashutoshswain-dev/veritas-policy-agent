@@ -391,6 +391,7 @@ def create_app(
             "status": "ok",
             "version": "0.5.0",
             "llm_mode": llm_mode,
+            "gemini_model": getattr(getattr(resolved_llm, "primary", resolved_llm), "model", None),
             "embedder_mode": embedder_mode,
             "chunks_indexed": len(corpus_manager._chunks),
             "audit_chain_valid": audit.verify_integrity(),

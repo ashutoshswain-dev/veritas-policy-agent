@@ -113,6 +113,20 @@ class ResilientAgentLLM:
 
         return self._call_with_resilience("rewrite_followup_query", _call)
 
+    def chat_general(
+        self,
+        query: str,
+        history: list[dict[str, str]] | None = None,
+        available_policies: list[str] | None = None,
+    ) -> FinalAnswer:
+        def _call(llm: AgentLLM) -> FinalAnswer:
+            fn = getattr(llm, "chat_general", None)
+            if callable(fn):
+                return fn(query, history=history, available_policies=available_policies)
+            return llm.synthesize_answer(query, [], None, history=history)
+
+        return self._call_with_resilience("chat_general", _call)
+
     def synthesize_answer(
         self,
         query: str,

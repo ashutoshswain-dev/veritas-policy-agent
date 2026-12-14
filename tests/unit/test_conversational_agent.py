@@ -3,10 +3,13 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 
+from fastapi.testclient import TestClient
+
 from veritas.agent.graph import build_policy_agent_graph
 from veritas.agent.llm import DeterministicRuleLLM, GeminiAgentLLM
 from veritas.agent.resilience import ResilientAgentLLM
-from veritas.agent.state import FinalAnswer
+from veritas.agent.state import FinalAnswer, RouteDecision
+from veritas.api.app import create_app
 from veritas.ingestion.models import PolicyChunk
 from veritas.retrieval.embedder import DeterministicHashEmbedder
 from veritas.retrieval.hybrid import HybridRetriever
@@ -142,3 +145,94 @@ def test_gemini_synthesis_prompt_includes_history_and_plain_english_guide(
     assert "Explain that in super simple words" in prompt
     assert "hidden traps" in prompt.lower()
     assert "proportionate deduction" in prompt.lower()
+
+
+def test_gemini_general_chat_routing_and_graph_node(monkeypatch, tmp_path: Path) -> None:
+    class _FakeModels:
+        def generate_content(self, model: str, contents: str, config=None):
+            if "compliance router" in contents:
+                return SimpleNamespace(
+                    text=RouteDecision(intent="general_chat").model_dump_json()
+                )
+            return SimpleNamespace(
+                text=FinalAnswer(
+                    answer="Hi! A deductible is what you pay first, while coinsurance is a split.",
+                    citations=[],
+                    abstained=False,
+                    suggested_followups=[
+                        "Check POL-204 deductible",
+                        "Compare POL-204 and POL-309",
+                    ],
+                ).model_dump_json()
+            )
+
+    class _FakeClient:
+        def __init__(self, api_key: str) -> None:
+            self.models = _FakeModels()
+
+    import google.genai as genai
+
+    monkeypatch.setattr(genai, "Client", _FakeClient)
+    gemini = GeminiAgentLLM(api_key="test-key")
+    decision = gemini.route_query("Explain deductible vs coinsurance in simple terms")
+    assert decision.intent == "general_chat"
+
+    chunks = _make_chunks()
+    retriever = HybridRetriever(chunks=chunks, embedder=DeterministicHashEmbedder())
+    db = PolicyDatabase(tmp_path / "chat.db")
+    graph = build_policy_agent_graph(retriever=retriever, db=db, llm=gemini)
+
+    result = graph.invoke(
+        {"query": "Explain deductible vs coinsurance in simple terms"},
+        config={"configurable": {"thread_id": "t-general-chat"}},
+    )
+    assert result["trace"] == ["router", "general_chat"]
+    assert result["final_answer"].abstained is False
+    assert len(result["final_answer"].suggested_followups) == 2
+
+
+def test_suggested_followups_serialized_in_query_and_stream(
+    monkeypatch, tmp_path: Path
+) -> None:
+    class _FakeModels:
+        def generate_content(self, model: str, contents: str, config=None):
+            if "compliance router" in contents:
+                return SimpleNamespace(
+                    text=RouteDecision(intent="general_chat").model_dump_json()
+                )
+            return SimpleNamespace(
+                text=FinalAnswer(
+                    answer="Hello! I am Veritas, your AI insurance assistant.",
+                    citations=[],
+                    abstained=False,
+                    suggested_followups=["What is covered in POL-204?"],
+                ).model_dump_json()
+            )
+
+    class _FakeClient:
+        def __init__(self, api_key: str) -> None:
+            self.models = _FakeModels()
+
+    import google.genai as genai
+
+    monkeypatch.setattr(genai, "Client", _FakeClient)
+    gemini = GeminiAgentLLM(api_key="test-key")
+    api = create_app(
+        policies_dir=Path("data/policies"),
+        db_path=tmp_path / "claims.db",
+        checkpoint_db_path=tmp_path / "checkpoints.db",
+        embedder=DeterministicHashEmbedder(),
+        llm=gemini,
+    )
+    headers = {"X-API-Key": "clk_claimant_demo_key"}
+    with TestClient(api) as client:
+        resp = client.post("/v1/query", headers=headers, json={"query": "Hey! Who are you?"})
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["final_answer"]["suggested_followups"] == ["What is covered in POL-204?"]
+
+        stream_resp = client.post(
+            "/v1/query/stream", headers=headers, json={"query": "Hey! Who are you?"}
+        )
+        assert stream_resp.status_code == 200
+        assert "What is covered in POL-204?" in stream_resp.text

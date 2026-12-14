@@ -9,7 +9,14 @@ from veritas.tools.models import ClaimType, MemberPolicyRecord, PayoutBreakdown
 
 
 class RouteDecision(BaseModel):
-    intent: Literal["policy_qa", "claim_adjudication", "compare", "clarify"]
+    intent: Literal[
+        "policy_qa",
+        "claim_adjudication",
+        "compare",
+        "general_chat",
+        "clarify",
+        "out_of_scope",
+    ]
     policy_code: str | None = None
     policy_codes: list[str] = Field(default_factory=list)
     member_id: str | None = None
@@ -60,6 +67,7 @@ class FinalAnswer(BaseModel):
     reviewer: str | None = None
     reviewer_notes: str | None = None
     critic_findings: list[CriticFinding] = Field(default_factory=list)
+    suggested_followups: list[str] = Field(default_factory=list)
 
 
 class AgentState(TypedDict, total=False):

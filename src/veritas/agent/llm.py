@@ -96,6 +96,13 @@ class AgentLLM(Protocol):
 
     def grade_evidence(self, query: str, chunks: list[PolicyChunk]) -> RelevanceGrade: ...
 
+    def chat_general(
+        self,
+        query: str,
+        history: list[dict[str, str]] | None = None,
+        available_policies: list[str] | None = None,
+    ) -> FinalAnswer: ...
+
     def synthesize_answer(
         self,
         query: str,
@@ -321,6 +328,24 @@ class DeterministicRuleLLM:
             rewritten_query=rewritten,
         )
 
+    def chat_general(
+        self,
+        query: str,
+        history: list[dict[str, str]] | None = None,
+        available_policies: list[str] | None = None,
+    ) -> FinalAnswer:
+        policies = ", ".join(available_policies or []) or "POL-204, POL-309, POL-401, POL-502"
+        return FinalAnswer(
+            answer=_OVERVIEW_RESPONSE,
+            citations=[],
+            abstained=False,
+            suggested_followups=[
+                f"Summarize key limits across {policies.split(',')[0].strip()}",
+                "Explain deductible vs coinsurance in simple words",
+                "Compare POL-204 and POL-309",
+            ],
+        )
+
     def synthesize_answer(
         self,
         query: str,
@@ -481,10 +506,22 @@ class GeminiAgentLLM:
         ctx = f"Conversation history:\n{hist_block}\n\n" if hist_block else ""
         prompt = (
             "You are a strict, context-aware insurance compliance router. Classify the user "
-            "request into 'policy_qa', 'compare' (when comparing two or more policies — populate "
-            "policy_codes with every referenced policy code, including any active policy carried "
-            "over from history), 'claim_adjudication' (only when a member_id and "
-            "claimed_amount_inr are provided), or 'clarify'.\n"
+            "request into one of: 'general_chat', 'policy_qa', 'compare', 'claim_adjudication', "
+            "'clarify', or 'out_of_scope'.\n"
+            "ROUTING RULES:\n"
+            "- 'general_chat': Greetings, small talk, capability questions ('Who are you?', "
+            "'What can you do?'), and general conceptual insurance/underwriting questions not tied "
+            "to a specific policy code (e.g., 'Explain deductible vs coinsurance in simple terms', "
+            "'How does proportionate deduction work in general?').\n"
+            "- 'policy_qa': Any question about a specific policy code (POL-204, POL-880, POL-950, "
+            "etc.), uploaded PDF ('summarize this PDF', 'explain my uploaded document'), or "
+            "follow-up / hypothetical 'what if' scenario on an active policy from history.\n"
+            "- 'compare': Comparing two or more policies (populate policy_codes with every "
+            "referenced policy code, including any active policy carried over from history).\n"
+            "- 'claim_adjudication': ONLY when a member_id and claimed_amount_inr are provided.\n"
+            "- 'out_of_scope': Non-insurance unsafe or completely unrelated requests.\n"
+            "- 'clarify': ONLY when a policy-specific request is genuinely unidentifiable and "
+            "cannot be answered as 'general_chat'.\n"
             "CRITICAL COREFERENCE RULES:\n"
             "- Inspect the full conversation history to resolve pronouns and elliptical "
             "follow-up cross-questions (e.g., 'Wait, why?', 'What if it wasn't an accident?', "
@@ -540,6 +577,34 @@ class GeminiAgentLLM:
         )
         return self._structured_call(prompt, RelevanceGrade)  # type: ignore[return-value]
 
+    def chat_general(
+        self,
+        query: str,
+        history: list[dict[str, str]] | None = None,
+        available_policies: list[str] | None = None,
+    ) -> FinalAnswer:
+        policies_str = ", ".join(available_policies or []) or "POL-204, POL-309, POL-401, POL-502"
+        hist_block = "\n".join(
+            f"{m.get('role', 'user')}: {m.get('content', '')[:500]}"
+            for m in (history or [])[-8:]
+            if m.get("content")
+        )
+        hist_section = f"Conversation history:\n{hist_block}\n\n" if hist_block else ""
+        prompt = (
+            "You are Veritas, a warm, sharp AI insurance & underwriting assistant.\n"
+            "Respond to the user's greeting, capability question, or general insurance concept "
+            "question in clean Gemini/ChatGPT style:\n"
+            "- Start with a clear 1-2 sentence direct answer in everyday English.\n"
+            "- Follow with 3-5 clean Markdown bullet points (`- **Point:** ...`) where helpful "
+            "(using simple examples for insurance concepts).\n"
+            f"- Currently indexed policies in this session: {policies_str}.\n"
+            "- Leave `citations` as an empty list `[]` and `abstained=false`.\n"
+            "- Populate `suggested_followups` with 2-3 short, helpful next questions the user "
+            "might click (e.g., asking about an indexed policy or comparing policies).\n\n"
+            f"{hist_section}User message: {query}"
+        )
+        return self._structured_call(prompt, FinalAnswer)  # type: ignore[return-value]
+
     def synthesize_answer(
         self,
         query: str,
@@ -561,6 +626,10 @@ class GeminiAgentLLM:
             "Answer the user strictly from the provided policy clauses and deterministic payout "
             "breakdown. If evidence is insufficient, set abstained=true.\n\n"
             f"{CONVERSATIONAL_STYLE_GUIDE}\n"
+            "Also populate `suggested_followups` with 2-3 short, natural follow-up cross-questions "
+            "(under 65 characters each, e.g., 'Break down the exact rupee math', "
+            "'What if it was an emergency?', 'Compare this with POL-204') "
+            "tailored to this answer.\n\n"
             f"{hist_section}"
             f"Current user query: {query}\n\nDeterministic payout breakdown:\n{payout_json}\n\n"
             f"Policy clauses:\n{context}"

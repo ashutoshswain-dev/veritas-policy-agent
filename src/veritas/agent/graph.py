@@ -105,6 +105,29 @@ def build_policy_agent_graph(
             "trace": trace,
         }
 
+    def general_chat_node(state: AgentState) -> dict[str, Any]:
+        query = state["query"]
+        prior_history = list(state.get("messages", []))[:-1]
+        available_policies = sorted({c.doc_id for c in retriever.chunks})
+        chat_fn = getattr(llm, "chat_general", None)
+        if callable(chat_fn):
+            reply = chat_fn(
+                query,
+                history=prior_history,
+                available_policies=available_policies,
+            )
+        else:
+            reply = llm.synthesize_answer(query=query, chunks=[], payout=None)
+        messages = list(state.get("messages", [])) + [
+            {"role": "assistant", "content": reply.answer}
+        ]
+        trace = list(state.get("trace", [])) + ["general_chat"]
+        return {
+            "final_answer": reply,
+            "messages": messages,
+            "trace": trace,
+        }
+
     def mcp_tools_node(state: AgentState) -> dict[str, Any]:
         route = state["route"]
         trace = list(state.get("trace", [])) + ["mcp_tools"]
@@ -393,8 +416,10 @@ def build_policy_agent_graph(
 
     def route_after_router(state: AgentState) -> str:
         route = state.get("route")
-        if route is None or route.intent == "clarify":
+        if route is None or route.intent in ("clarify", "out_of_scope"):
             return "clarify"
+        if route.intent == "general_chat":
+            return "general_chat"
         if route.intent == "claim_adjudication":
             return "mcp_tools"
         return "retrieve"
@@ -421,6 +446,7 @@ def build_policy_agent_graph(
     builder = StateGraph(AgentState)
     builder.add_node("router", router_node)
     builder.add_node("clarify", clarify_node)
+    builder.add_node("general_chat", general_chat_node)
     builder.add_node("mcp_tools", mcp_tools_node)
     builder.add_node("retrieve", retrieve_node)
     builder.add_node("grade_evidence", grade_evidence_node)
@@ -436,11 +462,13 @@ def build_policy_agent_graph(
         route_after_router,
         {
             "clarify": "clarify",
+            "general_chat": "general_chat",
             "mcp_tools": "mcp_tools",
             "retrieve": "retrieve",
         },
     )
     builder.add_edge("clarify", END)
+    builder.add_edge("general_chat", END)
     builder.add_edge("mcp_tools", "retrieve")
     builder.add_edge("retrieve", "grade_evidence")
     builder.add_conditional_edges(

@@ -295,6 +295,45 @@ UNDERWRITER_WORKBENCH_HTML = r"""<!DOCTYPE html>
       font-size: 11.5px;
       color: #bae6fd;
     }
+    .mode-pill {
+      background: rgba(16, 185, 129, 0.12);
+      border: 1px solid rgba(16, 185, 129, 0.35);
+      color: #6ee7b7;
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 500;
+    }
+    .copy-btn {
+      background: transparent;
+      border: 1px solid var(--border);
+      color: var(--muted);
+      padding: 2px 8px;
+      border-radius: 6px;
+      font-size: 11px;
+      cursor: pointer;
+    }
+    .copy-btn:hover { color: var(--text); border-color: var(--accent); }
+    .followup-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 4px;
+    }
+    .followup-chip {
+      background: rgba(30, 41, 59, 0.8);
+      border: 1px solid rgba(56, 189, 248, 0.3);
+      color: #bae6fd;
+      padding: 5px 11px;
+      border-radius: 999px;
+      font-size: 12px;
+      cursor: pointer;
+      transition: background 0.15s, border-color 0.15s;
+    }
+    .followup-chip:hover {
+      background: rgba(56, 189, 248, 0.15);
+      border-color: var(--accent);
+    }
     .hitl-box {
       margin-top: 6px;
       background: rgba(245, 158, 11, 0.1);
@@ -449,6 +488,7 @@ UNDERWRITER_WORKBENCH_HTML = r"""<!DOCTYPE html>
       <div class="brand">
         <span>Veritas Underwriter Workbench</span>
         <span class="badge">v0.5.0</span>
+        <span class="mode-pill" id="modePill">Connecting...</span>
       </div>
       <div class="controls">
         <select id="roleKey" title="Active Role">
@@ -473,7 +513,7 @@ UNDERWRITER_WORKBENCH_HTML = r"""<!DOCTYPE html>
         <textarea
           id="queryInput"
           rows="1"
-          placeholder="Ask any question or follow-up across POL-204, POL-309, POL-401, POL-502..."
+          placeholder="Ask anything — general insurance questions, policy lookups, or follow-ups..."
           onkeydown="handleKey(event)"
         ></textarea>
         <button class="btn-send" id="sendBtn" onclick="sendMessage()">Send</button>
@@ -720,8 +760,22 @@ UNDERWRITER_WORKBENCH_HTML = r"""<!DOCTYPE html>
           <span>Embedder: ${data.embedder_mode}</span>
           <span>Indexed Chunks: ${data.chunks_indexed}</span>
         `;
+        const pill = document.getElementById("modePill");
+        if (pill) {
+          if (data.gemini_model) {
+            const nice = data.gemini_model
+              .replace("gemini-", "Gemini ")
+              .replace("-flash-lite", " Flash-Lite")
+              .replace("-flash", " Flash");
+            pill.textContent = `${nice} · Full Chat + Grounded RAG`;
+          } else {
+            pill.textContent = `${data.llm_mode} · Grounded RAG`;
+          }
+        }
       } catch {
         document.getElementById("sysStatus").textContent = "Server offline";
+        const pill = document.getElementById("modePill");
+        if (pill) pill.textContent = "Server offline";
       }
     }
 
@@ -900,6 +954,38 @@ UNDERWRITER_WORKBENCH_HTML = r"""<!DOCTYPE html>
         const lat = document.createElement("span");
         lat.textContent = `${payload.latency_ms} ms`;
         target.meta.appendChild(lat);
+      }
+
+      const copyBtn = document.createElement("button");
+      copyBtn.className = "copy-btn";
+      copyBtn.type = "button";
+      copyBtn.textContent = "Copy";
+      copyBtn.onclick = async () => {
+        try {
+          await navigator.clipboard.writeText(text);
+          copyBtn.textContent = "Copied ✓";
+          setTimeout(() => { copyBtn.textContent = "Copy"; }, 1400);
+        } catch {}
+      };
+      target.meta.appendChild(copyBtn);
+
+      const existingFollowups = target.wrap.querySelector(".followup-row");
+      if (existingFollowups) existingFollowups.remove();
+      if (fa && Array.isArray(fa.suggested_followups) && fa.suggested_followups.length > 0) {
+        const fRow = document.createElement("div");
+        fRow.className = "followup-row";
+        fa.suggested_followups.slice(0, 3).forEach((fq) => {
+          const chip = document.createElement("button");
+          chip.type = "button";
+          chip.className = "followup-chip";
+          chip.textContent = fq;
+          chip.onclick = () => {
+            queryInput.value = fq;
+            sendMessage();
+          };
+          fRow.appendChild(chip);
+        });
+        target.wrap.appendChild(fRow);
       }
 
       const existingHitl = target.wrap.querySelector(".hitl-box");
