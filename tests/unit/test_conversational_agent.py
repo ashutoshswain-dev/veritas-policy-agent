@@ -425,3 +425,70 @@ def test_turn_anchored_memory_pins_backref_and_explicit_quoted_turn(
         )
         assert r3.status_code == 200
         assert any("PINNED REFERENCED TURN(S):" in p for p in captured_synth_prompts)
+
+
+def test_typo_tolerance_hybrid_retriever_and_router_normalization(monkeypatch) -> None:
+    chunks = [
+        PolicyChunk(
+            chunk_id="POL-204::0001",
+            doc_id="POL-204",
+            title="Veritas Health Shield",
+            section_path="Section 1",
+            raw_text="Standard room rent cap 1% and proportionate deduction applies.",
+            text="POL-204 Section 1 Standard room rent cap 1% proportionate deduction.",
+            category="health",
+            word_count=10,
+        ),
+        PolicyChunk(
+            chunk_id="POL-204::0004",
+            doc_id="POL-204",
+            title="Veritas Health Shield",
+            section_path="Section 4",
+            raw_text="Pre-existing disease (PED) has a 24-month waiting period.",
+            text="POL-204 Section 4 Pre-existing disease waiting period 24 months.",
+            category="health",
+            word_count=10,
+        ),
+    ]
+    retriever = HybridRetriever(chunks=chunks, embedder=DeterministicHashEmbedder())
+    ped_hits = retriever.search("wating perod pre exsting desease", top_k=1)
+    assert ped_hits[0].chunk.chunk_id == "POL-204::0004"
+
+    prop_hits = retriever.search("proportionat deducton", top_k=1)
+    assert prop_hits[0].chunk.chunk_id == "POL-204::0001"
+
+    rule_llm = DeterministicRuleLLM()
+    d_qa = rule_llm.route_query("in pol 204 wht is the wating perod for pre exsting desease?")
+    assert d_qa.intent == "policy_qa"
+    assert d_qa.policy_code == "POL-204"
+
+    d_claim = rule_llm.route_query("adjudicat hosptl cliam for mem1001 amount inr 50000")
+    assert d_claim.intent == "claim_adjudication"
+    assert d_claim.member_id == "MEM-1001"
+
+    captured_prompts: list[str] = []
+
+    class _FakeModels:
+        def generate_content(self, model: str, contents: str, config=None):
+            captured_prompts.append(contents)
+            if "compliance router" in contents:
+                return SimpleNamespace(
+                    text=RouteDecision(intent="policy_qa", policy_code="POL-204").model_dump_json()
+                )
+            return SimpleNamespace(text="POL-204 waiting period for pre-existing disease")
+
+    class _FakeClient:
+        def __init__(self, api_key: str) -> None:
+            self.models = _FakeModels()
+
+    import google.genai as genai
+
+    monkeypatch.setattr(genai, "Client", _FakeClient)
+    gemini = GeminiAgentLLM(api_key="test-key")
+    gemini.route_query("wht is wating perod in pol 204")
+    gemini.rewrite_followup_query(
+        "wat about emergncy accidnt",
+        history=[{"role": "user", "content": "in pol 204"}],
+    )
+    assert any("TYPO & SHORTHAND NORMALIZATION" in p for p in captured_prompts)
+    assert any("Silently normalize any spelling mistakes" in p for p in captured_prompts)

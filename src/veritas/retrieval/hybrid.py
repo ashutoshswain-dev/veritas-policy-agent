@@ -3,6 +3,7 @@ from __future__ import annotations
 import math
 import re
 from collections import Counter, defaultdict
+from difflib import get_close_matches
 
 import numpy as np
 
@@ -134,6 +135,9 @@ class HybridRetriever:
         self._chunk_by_id = {chunk.chunk_id: chunk for chunk in chunks}
         self._tokenized_corpus = [tokenize_policy_text(chunk.text) for chunk in chunks]
         self._bm25 = LuceneBM25(self._tokenized_corpus)
+        self._vocab = sorted(
+            {tok for doc in self._tokenized_corpus for tok in doc if len(tok) >= 5}
+        )
 
         model_tag = f"{type(embedder).__name__}:{getattr(embedder, 'model_name', 'default')}"
         if vector_store is not None:
@@ -168,6 +172,21 @@ class HybridRetriever:
             indices.append(idx)
         return indices
 
+    def _expand_fuzzy_tokens(self, tokens: list[str]) -> list[str]:
+        """Expand unmatched tokens (>= 5 chars) via fuzzy vocabulary matching for typo tolerance."""
+        expanded: list[str] = []
+        seen: set[str] = set()
+        for tok in tokens:
+            if tok not in seen:
+                expanded.append(tok)
+                seen.add(tok)
+            if len(tok) >= 5 and tok not in self._bm25.idf and self._vocab:
+                for match in get_close_matches(tok, self._vocab, n=2, cutoff=0.8):
+                    if match not in seen:
+                        expanded.append(match)
+                        seen.add(match)
+        return expanded
+
     def search(
         self,
         query: str,
@@ -187,7 +206,7 @@ class HybridRetriever:
 
         pool_size = max(candidate_pool, top_k * 2)
 
-        query_tokens = tokenize_policy_text(query)
+        query_tokens = self._expand_fuzzy_tokens(tokenize_policy_text(query))
         all_bm25 = self._bm25.get_scores(query_tokens)
         bm25_scored = [
             (self.chunks[idx].chunk_id, float(all_bm25[idx]))

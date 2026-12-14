@@ -12,6 +12,66 @@ from veritas.tools.models import ClaimType, PayoutBreakdown
 
 _MEMBER_RE = re.compile(r"\b(MEM-\d+)\b", re.IGNORECASE)
 _POLICY_RE = re.compile(r"\b(POL-[A-Z0-9]+)\b", re.IGNORECASE)
+_LOOSE_MEMBER_RE = re.compile(r"\bmem[\s_-]*(\d+)\b", re.IGNORECASE)
+_LOOSE_POLICY_RE = re.compile(r"\bpol[\s_-]*([a-z0-9]+)\b", re.IGNORECASE)
+
+_TYPO_NORMALIZATIONS: dict[str, str] = {
+    "wating": "waiting",
+    "waitng": "waiting",
+    "perod": "period",
+    "perd": "period",
+    "desease": "disease",
+    "disese": "disease",
+    "diseas": "disease",
+    "exsting": "existing",
+    "exisitng": "existing",
+    "deductable": "deductible",
+    "deductibl": "deductible",
+    "deducton": "deduction",
+    "deduciton": "deduction",
+    "co-insurence": "coinsurance",
+    "coinsurence": "coinsurance",
+    "co-insuranc": "coinsurance",
+    "adjudicat": "adjudicate",
+    "adjudicte": "adjudicate",
+    "cliam": "claim",
+    "calim": "claim",
+    "hosptl": "hospital",
+    "hospitl": "hospital",
+    "hosptial": "hospital",
+    "exlusion": "exclusion",
+    "excluson": "exclusion",
+    "proportionat": "proportionate",
+    "proportonate": "proportionate",
+    "ransomwer": "ransomware",
+    "ransomwar": "ransomware",
+    "catarac": "cataract",
+    "ambulnce": "ambulance",
+    "emergncy": "emergency",
+    "accidnt": "accident",
+    "limt": "limit",
+    "lmit": "limit",
+    "rnt": "rent",
+    "sumary": "summarize",
+    "sumarize": "summarize",
+    "explan": "explain",
+    "simpl": "simple",
+    "wrds": "words",
+}
+_TYPO_RE = re.compile(
+    r"\b(" + "|".join(re.escape(k) for k in _TYPO_NORMALIZATIONS) + r")\b",
+    re.IGNORECASE,
+)
+
+
+def normalize_insurance_text(text: str) -> str:
+    """Normalize loose POL/MEM IDs and common insurance keyword typos."""
+    normalized = _LOOSE_POLICY_RE.sub(lambda m: f"POL-{m.group(1).upper()}", text)
+    normalized = _LOOSE_MEMBER_RE.sub(lambda m: f"MEM-{m.group(1)}", normalized)
+    normalized = _TYPO_RE.sub(
+        lambda m: _TYPO_NORMALIZATIONS.get(m.group(1).lower(), m.group(1)), normalized
+    )
+    return normalized
 _DATE_RE = re.compile(r"\b(\d{4}-\d{2}-\d{2})\b")
 _AMOUNT_RE = re.compile(r"(?:inr|rs\.?|₹)\s*([0-9][0-9,]*(?:\.\d+)?)", re.IGNORECASE)
 _ROOM_DAYS_RE = re.compile(r"(\d+)\s*(?:room\s*)?days?", re.IGNORECASE)
@@ -192,7 +252,7 @@ class DeterministicRuleLLM:
     def route_query(
         self, query: str, history: list[dict[str, str]] | None = None
     ) -> RouteDecision:
-        cleaned = query.strip()
+        cleaned = normalize_insurance_text(query.strip())
         lower_q = cleaned.lower()
         tokens = re.findall(r"[a-z]+", lower_q)
         if tokens and len(tokens) <= 3 and all(
@@ -292,8 +352,11 @@ class DeterministicRuleLLM:
         return query
 
     def grade_evidence(self, query: str, chunks: list[PolicyChunk]) -> RelevanceGrade:
+        normalized_query = normalize_insurance_text(query)
         query_terms = {
-            tok for tok in tokenize_policy_text(query) if tok not in _STOPWORDS and len(tok) > 1
+            tok
+            for tok in tokenize_policy_text(normalized_query)
+            if tok not in _STOPWORDS and len(tok) > 1
         }
         if not chunks or not query_terms:
             return RelevanceGrade(
@@ -449,6 +512,9 @@ Response Structure (REQUIRED for every non-abstained answer):
 - **4. Natural Follow-Ups:** When the user asks a follow-up, challenge, or "what if" cross-question,
   answer the twist directly in 1-2 sentences first, then show bullet points for the updated rules
   and numbers that changed.
+- **5. Silent Typo & Shorthand Tolerance:** Understand misspelled, phonetic, or grammatically
+  broken queries effortlessly without ever correcting, mentioning, or commenting on the user's
+  spelling or grammar.
 
 Grounding & Citations:
 - Every bullet point MUST end with exact inline `[DOC_ID::CHUNK_ID]` citation(s) (e.g.,
@@ -775,6 +841,12 @@ class GeminiAgentLLM:
             "- Route follow-up cross-questions, simplification requests, challenges, and "
             "hypotheticals to 'policy_qa' (or 'compare' if comparing against another policy), "
             "NOT to 'clarify', whenever an active policy exists in history or prior threads.\n"
+            "TYPO & SHORTHAND NORMALIZATION:\n"
+            "- Silently interpret and normalize noisy, misspelled, phonetic, or grammatically "
+            "broken user inputs (e.g., 'wht is the wating perod for pre exsting desease in pol "
+            "204?', 'adjudicat hosptl cliam for mem1001', 'explan proportonate deducton in simpl "
+            "wrds') into normalized policy_code ('POL-XXX'), member_id ('MEM-XXXX'), and accurate "
+            "intent without ever commenting on spelling or grammar.\n"
             f"{ctx}User query: {query}"
         )
         return self._structured_call(prompt, RouteDecision)  # type: ignore[return-value]
@@ -806,8 +878,11 @@ class GeminiAgentLLM:
             "policy search query using the conversation history and any referenced previous "
             "conversation threads so retrieval finds all relevant clauses (include any active "
             "policy codes like POL-880, POL-204, POL-309, scenario details, and hypothetical "
-            "changes). Keep it concise (1-2 sentences) and preserve the user's intent. "
-            "Return ONLY the rewritten query text.\n\n"
+            "changes). Silently normalize any spelling mistakes, typos, phonetic spellings, or "
+            "shorthand (e.g., 'pol 204' -> 'POL-204', 'wating perod' -> 'waiting period', "
+            "'deductable' -> 'deductible') into clean canonical search terms. Keep it concise "
+            "(1-2 sentences) and preserve the user's intent. Return ONLY the rewritten query "
+            "text.\n\n"
             f"{ctx}Latest user message: {query}"
         )
         response = self._client.models.generate_content(
@@ -861,7 +936,9 @@ class GeminiAgentLLM:
             f"- Currently indexed policies in this session: {policies_str}.\n"
             "- Leave `citations` as an empty list `[]` and `abstained=false`.\n"
             "- Populate `suggested_followups` with 2-3 short, helpful next questions the user "
-            "might click (e.g., asking about an indexed policy or comparing policies).\n\n"
+            "might click (e.g., asking about an indexed policy or comparing policies).\n"
+            "- Understand any typos, shorthand, or broken grammar effortlessly without ever "
+            "correcting, mentioning, or commenting on the user's spelling or grammar.\n\n"
             f"{hist_section}User message: {query}"
         )
         return self._structured_call(prompt, FinalAnswer)  # type: ignore[return-value]
